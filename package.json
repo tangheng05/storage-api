@@ -8,7 +8,7 @@
   "scripts": {
     "start": "node src/index.js",
     "dev": "node src/index.js",
-    "test": "node test/s5-scan-test.js && node test/s3d-test.js && node test/s5-blob-test.js && node test/queue-test.js && node test/s5-purge-test.js && node test/cdn-purge-test.js && node test/document-test.js && node test/archive-test.js && node test/arweave-test.js && node test/community-storage-test.js && node test/metadata-strip-test.js && node test/random-id-test.js && node test/cid-lookup-test.js && node test/hardening-test.js",
+    "test": "node test/s5-scan-test.js && node test/s3d-test.js && node test/s5-blob-test.js && node test/queue-test.js && node test/s5-purge-test.js && node test/cdn-purge-test.js && node test/document-test.js && node test/archive-test.js && node test/arweave-test.js && node test/community-storage-test.js && node test/metadata-strip-test.js && node test/random-id-test.js && node test/cid-lookup-test.js && node test/hardening-test.js && node test/bao-test.js",
     "test:s5": "node test/s5-scan-test.js",
     "test:s3d": "node test/s3d-test.js",
     "test:blob": "node test/s5-blob-test.js",
@@ -23,6 +23,7 @@
     "test:ids": "node test/random-id-test.js",
     "test:cids": "node test/cid-lookup-test.js",
     "test:hardening": "node test/hardening-test.js",
+    "test:bao": "node test/bao-test.js",
     "lint": "eslint ."
   },
   "repository": {

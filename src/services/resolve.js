@@ -106,6 +106,13 @@ async function locate({ kind, file, allowPrivate = false, owner = null }) {
   return { ok: true, id, kind, file, cid: null, localPath, job, contentType };
 }
 
+// The disk copy behind an S5 job, for when the node cannot serve it.
+async function localCopy(found) {
+  if (!found || !found.ok || !found.job) return null;
+  const p = localPathOf(found.job, found.kind, found.file);
+  return p && (await exists(p)) ? p : null;
+}
+
 /*
 | Byte length, without reading the body.
 |
@@ -147,4 +154,4 @@ async function open(found, { range } = {}) {
   return { upstream, status: upstream.status, headers: upstream.headers };
 }
 
-module.exports = { locate, size, open, contentTypeFor };
+module.exports = { locate, size, open, localCopy, contentTypeFor };

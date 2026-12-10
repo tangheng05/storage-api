@@ -57,7 +57,8 @@ cdnUrls = ["https://media.example.com/blob/"]
 
 | Path | Why |
 |---|---|
-| `/var/lib/s3d/s3d.yml` | the 12-word recovery phrase. **Lose it and everything on Sia is gone.** |
+| `/var/lib/s3d/s3d.db` | the app key every object is sealed with, plus every object's slab map. **Lose it and everything on Sia is gone.** |
+| the 12-word recovery phrase | shown once by `s3d login` and never written to disk. Keep it off the server. |
 | `/var/lib/s5/config/config.toml` | the node keypair seed, which cannot be regenerated |
 
 ## S5 cannot read from s3d without `cdnUrls`
@@ -123,13 +124,30 @@ so on a quiet week the newest uploads sit on this one disk with no Sia copy --
 the exact loss the Sia copy exists to survive. `Failed Uploads: 0` alongside
 `Uploaded Objects: 0` is this, not a fault.
 
-`s3d flush` forces it, and is a no-op when nothing is pending, so an hourly
-cron closes the window:
+`s3d flush` forces it, but **each flush is billed as a full 40 MiB slab**
+however little it holds. An hourly flush made 1,068 of 1,192 slabs hold under
+1 MiB, so 2.2 GB of data filled a 50 GB plan. Full slabs upload on their own;
+only flush once objects have waited a day:
 
-    0 * * * * /usr/bin/docker exec s3d s3d flush >/dev/null 2>&1
+    0 * * * * /root/storage-api/deploy/s5/s3d-flush.sh
 
-Check with `docker exec s3d s3d status` -- Uploaded should climb and Pending
-should stay small.
+`MAX_AGE_HOURS` sets the wait. Originals stay on local disk meanwhile.
+
+## Switching sia.storage accounts
+
+`s3d login` refuses while `global_settings.app_key` is set in `s3d.db`, and a
+new login means a new app key: everything sealed under the old one then fails
+with "invalid object signature". So:
+
+1. Stop s3d, back up `/var/lib/s3d/`, then null `app_key`, `indexer_url` and
+   `last_sync_at` in `global_settings`.
+2. `docker compose run --rm s3d login`. Leave the phrase blank for a new one
+   (the old phrase reconnects the old account) and approve the URL while signed
+   in to the new account. Save the phrase.
+3. Start s3d, then `node scripts/s3d-reseal.js --before <login time> --apply`
+   to re-upload the old objects from local disk. The S5 node will not re-store
+   them itself: it dedupes by hash.
+4. Keep the old account until the reseal reports no `no_local` or errors.
 
 ## Things that cost us time
 

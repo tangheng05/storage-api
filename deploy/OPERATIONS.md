@@ -58,7 +58,9 @@ Nothing retries on its own, because every attempt costs credits.
 |---|---|---|
 | `s5 stat failed: 500`, node logs `Too many open files, errno = 24` | Docker's default `nofile` soft limit is 1024; the node holds a file per cached blob | `ulimits.nofile: 65536` in `deploy/s5/docker-compose.yml`, then `docker compose up -d s5` |
 | `ENOSPC`, pm2 cannot write, builds killed | disk at 100% | `journalctl --vacuum-size=200M`, `npm cache clean --force`, `truncate -s 0 /var/log/nginx/*.log`, `pm2 flush` |
-| `s3d status` shows Pending climbing, Uploaded flat | s3d batches until a slab fills | hourly `s3d flush` cron; see [s5/README.md](s5/README.md) |
+| `s3d status` shows Pending climbing, Uploaded flat | s3d batches until a slab fills | `s3d-flush.sh` cron flushes after a day; see [s5/README.md](s5/README.md) |
+| s3d log: `insufficient remaining storage` | sia.storage plan full | upgrade, or switch accounts per [s5/README.md](s5/README.md) |
+| s3d log: `invalid object signature` | object sealed under an earlier app key | `scripts/s3d-reseal.js` |
 | Every read fails, node reports an integrity error | `cdnUrls` unset, so S5 reads via presigned URLs that s3d refuses | set `cdnUrls` in the node's `config.toml`, `S5_BLOB_ENABLED=true` |
 | Build killed, exit 137 | out of memory, no swap | add swap, `NODE_OPTIONS=--max-old-space-size=3072` |
 | A deleted file still returns 200 while the origin returns 404 | Nginx Proxy Manager's **Cache Assets** toggle | turn it off on the proxy host; see below |
@@ -143,7 +145,8 @@ else substitutes.
 
 | | |
 |---|---|
-| `/var/lib/s3d/s3d.yml` | the 12-word recovery phrase. Everything on Sia is encrypted to it. |
+| `/var/lib/s3d/s3d.db` | the app key and every object's slab map. Everything on Sia is sealed with it. |
+| the 12-word recovery phrase | not on the server at all: `s3d login` shows it once. It re-derives the app key. |
 | `/var/lib/s5/config/config.toml` | the node's keypair seed |
 | `ARWEAVE_JWK_PATH` (if Forever is on) | the platform Arweave wallet. Holds the Turbo credits; anyone with it can spend them. |
 

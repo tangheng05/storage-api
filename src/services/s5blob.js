@@ -76,4 +76,13 @@ async function deleteObject({ key }) {
   }
 }
 
-module.exports = { enabled, getObject, deleteObject };
+async function putObject({ key, body, length }) {
+  if (!enabled()) throw new Error('s5_blob_not_configured');
+  await getClient().send(
+    new commands.PutObjectCommand({
+      Bucket: config.S5_BLOB_S3_BUCKET, Key: key, Body: body, ContentLength: length,
+    }),
+  );
+}
+
+module.exports = { enabled, getObject, putObject, deleteObject };

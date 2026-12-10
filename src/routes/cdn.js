@@ -56,6 +56,11 @@ router.all('/:kind/:file', async (req, res) => {
       { id: found.id, kind: found.kind, cid: found.cid, err: err.message },
       'cdn fetch from s5 failed',
     );
+    const disk = await resolve.localCopy(found);
+    if (disk) {
+      res.set('Cache-Control', 'no-store');
+      return res.sendFile(disk, { ...NO_MTIME, headers: { ETag: nameEtag(disk) } });
+    }
     // Forever media has a second copy. Only on failure, never as the primary:
     // public gateways throttle video, and the redirect must not be cached.
     // Main file only -- the thumbnail has no copy there, and the video's id

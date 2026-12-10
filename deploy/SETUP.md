@@ -237,8 +237,9 @@ docker compose logs -f s5        # config.toml is generated on first boot
 ```
 
 State lives outside the checkout, at `/var/lib/s5/config/config.toml` and
-`/var/lib/s3d/s3d.yml`. **Back both up.** The s3d file holds the 12-word
-recovery phrase, and losing it loses access to everything on Sia.
+`/var/lib/s3d/s3d.db`. **Back both up.** The s3d database holds the app key
+everything on Sia is sealed with. The 12-word recovery phrase is shown once by
+`s3d login` and stored nowhere, so write it down then.
 
 Three settings in the node's `config.toml` that are not optional:
 
@@ -336,15 +337,15 @@ EOF
 chmod +x /etc/cron.daily/serey-storage-cleanup
 ```
 
-## 8b. Flush s3d to Sia hourly
+## 8b. Flush s3d to Sia daily
 
 s3d batches uploads until it can erasure-code a full slab, so a fresh object
-sits in its local pending queue with nothing on Sia yet. On a quiet week that
-leaves the newest uploads on one disk. `s3d flush` is a no-op when nothing is
-pending, so run it hourly:
+sits in its local pending queue with nothing on Sia yet. `s3d flush` forces it,
+but each flush is billed as a full 40 MiB slab, so the script flushes only
+once objects have waited `MAX_AGE_HOURS` (24):
 
 ```bash
-( crontab -l 2>/dev/null; echo '0 * * * * /usr/bin/docker exec s3d s3d flush >/dev/null 2>&1' ) | crontab -
+( crontab -l 2>/dev/null; echo '0 * * * * /root/storage-api/deploy/s5/s3d-flush.sh >/dev/null 2>&1' ) | crontab -
 docker exec s3d s3d status     # Uploaded should climb, Pending stay small
 ```
 

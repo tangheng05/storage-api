@@ -121,7 +121,7 @@ const request = async (method, url, { headers = {}, body } = {}) => {
   const text = await res.text();
   let json = null;
   try { json = JSON.parse(text); } catch {}
-  return { status: res.status, json, headers: res.headers };
+  return { status: res.status, json, text, headers: res.headers };
 };
 const AR = { 'x-arweave-key': 'arweave-key' };
 const UP = { 'x-upload-key': 'upload-key' };
@@ -396,7 +396,7 @@ async function main() {
 
   // --- /cdn fallback ---
   {
-    const { id, file } = await makeImage({ bytes: 'served from s5' });
+    const { id, file, filePath } = await makeImage({ bytes: 'served from s5' });
     await request('POST', `/media/images/${file}/arweave`, { headers: AR });
     const job = await untilState(id, ['published', 'failed']);
 
@@ -404,14 +404,20 @@ async function main() {
     check('with S5 up the CDN serves as before', ok.status === 200);
 
     s5Down = true;
+    const disk = await request('GET', `/cdn/images/${file}`);
+    check('with S5 down the disk copy is served', disk.status === 200 && disk.text === 'served from s5');
+    check('the disk fallback is not cacheable', disk.headers.get('cache-control') === 'no-store');
+
+    await fsp.rm(filePath);
     const fb = await request('GET', `/cdn/images/${file}`);
     check('with S5 down a forever file redirects to the gateway',
       fb.status === 302 && fb.headers.get('location') === `https://gw.example/${job.arweave_id}`);
     check('the redirect is not cacheable', fb.headers.get('cache-control') === 'no-store');
 
     const normal = await makeImage({ bytes: 'no second copy' });
+    await fsp.rm(normal.filePath);
     const nf = await request('GET', `/cdn/images/${normal.file}`);
-    check('a normal file with S5 down is still 502', nf.status === 502);
+    check('a file with no copy anywhere is still 502', nf.status === 502);
     s5Down = false;
   }
 
@@ -426,8 +432,11 @@ async function main() {
       arweave_id: TX, arweave_state: 'published', url: `${config.MEDIA_CDN_BASE_URL}/videos/${id}.mp4`,
     });
     s5Down = true;
+    const local = await request('GET', `/cdn/thumbnails/${thumb}`);
+    check('a thumbnail with S5 down is served from disk', local.status === 200 && local.text === 'poster');
+    await fsp.rm(path.join(config.THUMBS_DIR, thumb));
     const r = await request('GET', `/cdn/thumbnails/${thumb}`);
-    check('a forever video thumbnail with S5 down is 502, not a redirect to the video bytes', r.status === 502);
+    check('a forever video thumbnail with no disk copy is 502, not a redirect to the video bytes', r.status === 502);
     s5Down = false;
   }
 
