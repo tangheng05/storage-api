@@ -498,6 +498,34 @@ router.post('/:kind/:file/arweave', foreverLimiter, requireArweaveKey, async (re
   return res.status(202).json({ id, queued: true, arweave_state: 'pending', url: job.url });
 });
 
+// Product files have no DELETE /files/:id (tus owns it), so they are deleted here.
+// x-delete-owner, when sent, must match the uploader, as on the other delete routes.
+router.delete('/files/:file', requireUploadKey, async (req, res, next) => {
+  const parsed = parseFile('files', req.params.file);
+  if (!parsed) return res.status(400).json({ error: 'Invalid media reference' });
+  try {
+    const job = await jobs.get(parsed.id);
+    if (!job || job.media_type !== 'file' || `${parsed.id}${job.ext}` !== parsed.file) {
+      return res.status(404).json({ error: 'Not found' });
+    }
+    const requester = req.headers['x-delete-owner'];
+    if (requester && job.owner && requester !== job.owner) {
+      return res.status(403).json({ error: 'Not the owner of this file' });
+    }
+    await Promise.all([
+      path.join(config.PRIVATE_FILES_DIR, parsed.file),
+      path.join(config.PENDING_FILES_DIR, parsed.file),
+      path.join(config.TUS_DIR, parsed.id),
+      path.join(config.TUS_DIR, `${parsed.id}.json`),
+    ].map((p) => fs.rm(p, { force: true })));
+    await jobs.remove(parsed.id);
+    logger.info({ id: parsed.id }, 'product file deleted');
+    return res.json({ deleted: parsed.id });
+  } catch (err) {
+    return next(err);
+  }
+});
+
 // The seller's file name, with no path or control characters, and always the stored extension.
 function downloadName(job, file) {
   const ext = path.extname(file);

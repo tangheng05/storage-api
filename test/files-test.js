@@ -193,6 +193,24 @@ async function main() {
   const oddDl = await fetch(`${base}/media/files/${odd.id}.txt?exp=${oddExp}&sig=${sign(`files/${odd.id}.txt`, oddExp)}`);
   check('a hostile name loses its path and quotes', oddDl.headers.get('content-disposition') === 'attachment; filename="passwd.txt"');
 
+  // --- delete ---
+  const del = (file, headers = {}) => fetch(`${base}/media/files/${file}`, {
+    method: 'DELETE',
+    headers: { 'x-upload-key': 'upload-key', ...headers },
+  });
+  check('delete needs the upload key', (await fetch(`${base}/media/files/${id}.pdf`, { method: 'DELETE' })).status === 401);
+  check('delete with the wrong extension is 404', (await del(`${id}.zip`)).status === 404);
+  check('another user cannot delete it', (await del(`${id}.pdf`, { 'x-delete-owner': 'mallory' })).status === 403);
+  check('the owner can', (await del(`${id}.pdf`, { 'x-delete-owner': 'alice' })).status === 200);
+  check('the bytes are gone', !fs.existsSync(stored));
+  check('the record is gone', !(await jobs.get(id)));
+  const after = Math.floor(Date.now() / 1000) + 600;
+  check('an old signed link stops working', (await fetch(`${base}/media/files/${id}.pdf?exp=${after}&sig=${sign(`files/${id}.pdf`, after)}`)).status === 403);
+  check('deleting again is 404', (await del(`${id}.pdf`)).status === 404);
+  const imageId = '01J00000000000000000000MGA';
+  await jobs.create(imageId, { state: 'ready', media_type: 'image', ext: '.webp' });
+  check('other media is not deletable through this route', (await del(`${imageId}.webp`)).status === 404);
+
   server.close();
   fs.rmSync(root, { recursive: true, force: true });
   console.log(`${passed} checks passed`);
