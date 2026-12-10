@@ -53,10 +53,88 @@ const ALLOWED_IMAGE_EXT = [
   '.jpg', '.jpeg', '.png', '.webp', '.gif', '.tif', '.tiff', '.avif', '.heic', '.heif',
 ];
 
+// Digital product files (metadata kind=files), stored byte for byte.
+const FILE_TYPES = {
+  '.pdf': ['application/pdf'],
+  '.epub': ['application/epub+zip'],
+  '.zip': ['application/zip', 'application/x-zip-compressed', 'application/x-zip'],
+  '.txt': ['text/plain'],
+  '.csv': ['text/csv', 'application/vnd.ms-excel', 'text/plain'],
+  '.docx': ['application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
+  '.xlsx': ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
+  '.pptx': ['application/vnd.openxmlformats-officedocument.presentationml.presentation'],
+  '.png': ['image/png'],
+  '.jpg': ['image/jpeg'],
+  '.jpeg': ['image/jpeg'],
+  '.webp': ['image/webp'],
+  '.gif': ['image/gif'],
+  '.svg': ['image/svg+xml'],
+  '.psd': ['image/vnd.adobe.photoshop', 'image/x-photoshop', 'application/x-photoshop', 'application/photoshop', 'application/psd'],
+  '.mp3': ['audio/mpeg', 'audio/mp3'],
+  '.m4a': ['audio/mp4', 'audio/x-m4a', 'audio/m4a'],
+  '.wav': ['audio/wav', 'audio/x-wav', 'audio/wave', 'audio/vnd.wave'],
+  '.flac': ['audio/flac', 'audio/x-flac'],
+  '.mp4': ['video/mp4'],
+  '.mov': ['video/quicktime'],
+  '.ttf': ['font/ttf', 'font/sfnt', 'application/x-font-ttf'],
+  '.otf': ['font/otf', 'font/sfnt', 'application/x-font-otf'],
+  '.woff': ['font/woff', 'application/font-woff'],
+  '.woff2': ['font/woff2'],
+};
+// Browsers on some systems send no type at all for these.
+const UNTYPED_OK = new Set(['.psd', '.epub', '.ttf', '.otf', '.woff', '.woff2']);
+
+function isAllowedFile(ext, filetype) {
+  const types = FILE_TYPES[ext];
+  if (!types) return false;
+  if (types.includes(filetype)) return true;
+  return UNTYPED_OK.has(ext) && (!filetype || filetype === 'application/octet-stream');
+}
+
 const FLAG_VALUES = new Set(['true', '1', 'yes']);
 const OFF_VALUES = new Set(['false', '0', 'no']);
 
-const STATUS_PATHS = { video: 'videos', audio: 'audio', image: 'images' };
+const STATUS_PATHS = {
+  video: 'videos', audio: 'audio', image: 'images', file: 'files',
+};
+
+// Sold, so private from the first byte: no S5, no Sia, no CDN, no processing.
+async function createFileUpload(res, upload, meta, ext) {
+  if (!isAllowedFile(ext, meta.filetype)) {
+    throw {
+      status_code: 415,
+      body: `Unsupported file type. Allowed files: ${Object.keys(FILE_TYPES).map((e) => e.slice(1)).join(', ')}`,
+    };
+  }
+  if (!upload.size) {
+    throw { status_code: 400, body: 'Upload-Length is required (deferred length not supported)' };
+  }
+  if (upload.size > config.MAX_FILE_BYTES) {
+    throw {
+      status_code: 413,
+      body: `File too large (max ${Math.floor(config.MAX_FILE_BYTES / (1024 * 1024))}MB)`,
+    };
+  }
+  const free = await checkDiskSpace(config.PENDING_FILES_DIR);
+  if (free !== null && free < upload.size + 5 * 1024 * 1024 * 1024) {
+    throw { status_code: 507, body: 'Insufficient storage, try again later' };
+  }
+  const uploadToken = crypto.randomBytes(24).toString('hex');
+  await jobs.create(upload.id, {
+    state: 'uploading',
+    media_type: 'file',
+    filename: meta.filename,
+    filetype: meta.filetype || null,
+    ext,
+    size: upload.size,
+    upload_token: uploadToken,
+    owner: meta.owner || null,
+    community_id: /^\d{1,12}$/.test(String(meta.community_id || '')) ? Number(meta.community_id) : null,
+    visibility: 'private',
+  });
+  res.setHeader('X-Upload-Token', uploadToken);
+  return res;
+}
 
 const tusServer = new Server({
   path: '/files',
@@ -87,6 +165,7 @@ const tusServer = new Server({
   async onUploadCreate(req, res, upload) {
     const meta = upload.metadata || {};
     const ext = path.extname(meta.filename || '').toLowerCase();
+    if (meta.kind === 'files') return createFileUpload(res, upload, meta, ext);
     const isVideo = ALLOWED_VIDEO_TYPES.includes(meta.filetype) && ALLOWED_VIDEO_EXT.includes(ext);
     const isAudio = ALLOWED_AUDIO_TYPES.includes(meta.filetype) && ALLOWED_AUDIO_EXT.includes(ext);
     const isImage = ALLOWED_IMAGE_TYPES.includes(meta.filetype) && ALLOWED_IMAGE_EXT.includes(ext);

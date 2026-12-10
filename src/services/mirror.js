@@ -34,6 +34,8 @@ const SLOTS = {
 
 // null means local disk only, which is a supported state.
 function backendFor({ mediaType, visibility = 'public' }) {
+  // Sold files stay on this disk only.
+  if (mediaType === 'file') return null;
   // Before the visibility branch so no flag combination sends text to S5,
   // which can never erase anything.
   if (mediaType === 'document') return sia.enabled() ? 's3d' : null;
@@ -208,7 +210,7 @@ async function retry(id, { force = false, states = null } = {}) {
 }
 
 const KINDS = {
-  video: 'videos', audio: 'audio', image: 'images', document: 'documents',
+  video: 'videos', audio: 'audio', image: 'images', document: 'documents', file: 'files',
 };
 function kindFor(mediaType) {
   return KINDS[mediaType] || 'videos';
@@ -229,6 +231,8 @@ function localPathFor(job, file) {
     // One directory: a document has no public variant.
     case 'document':
       return path.join(config.DOCUMENTS_DIR, file);
+    case 'file':
+      return path.join(config.PRIVATE_FILES_DIR, file);
     case 'image':
       return path.join(priv ? config.PRIVATE_IMAGES_DIR : config.IMAGES_DIR, file);
     case 'audio':

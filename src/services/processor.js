@@ -58,9 +58,14 @@ const PENDING_DIRS = {
   video: config.PENDING_VIDEOS_DIR,
   audio: config.PENDING_AUDIO_DIR,
   image: config.PENDING_IMAGES_DIR,
+  file: config.PENDING_FILES_DIR,
 };
 
+// Image product files can still be scanned; other types have no scanner.
+const SCANNABLE_FILE_EXT = ['.png', '.jpg', '.jpeg', '.webp', '.gif'];
+
 function finalDirFor(mediaType, visibility) {
+  if (mediaType === 'file') return config.PRIVATE_FILES_DIR;
   const priv = visibility === 'private';
   if (mediaType === 'image') return priv ? config.PRIVATE_IMAGES_DIR : config.IMAGES_DIR;
   if (mediaType === 'audio') return priv ? config.PRIVATE_AUDIO_DIR : config.AUDIO_DIR;
@@ -165,6 +170,13 @@ async function convertImage(id, src, meta) {
   return { pending_file: `${id}${ext}`, pending_thumb: null, width, height, from: meta.format };
 }
 
+// Stored exactly as uploaded.
+async function stageFile(id, src, job) {
+  const file = `${id}${job.ext}`;
+  await move(src, path.join(config.PENDING_FILES_DIR, file));
+  return { pending_file: file, pending_thumb: null };
+}
+
 // --- Stage 2: scan, then publish ---
 
 function pendingPaths(job) {
@@ -192,6 +204,16 @@ async function runScan(id, job) {
   // Off by default: the scan gate guards the Arweave copy (forever.js), not every upload.
   if (!config.SCAN_UPLOADS || job.media_type === 'audio') {
     return { verdict: scan.VERDICT.CLEAN, provider: 'unscanned', score: null, labels: [] };
+  }
+
+  if (job.media_type === 'file') {
+    const unscanned = { verdict: scan.VERDICT.CLEAN, provider: 'unscanned', score: null, labels: [] };
+    if (!SCANNABLE_FILE_EXT.includes(job.ext)) return unscanned;
+    // An undecodable "image" would hold a fail-closed scan forever; nothing can view it as one either.
+    if (!(await image.probe(p.file).then(() => true, () => false))) return unscanned;
+    return scanMedia({ ...job, media_type: 'image' }, {
+      file: p.file, thumb: null, immutable: false, framesDir: config.PENDING_THUMBS_DIR,
+    });
   }
 
   const isVideo = job.media_type === 'video';
@@ -399,7 +421,9 @@ async function convert(id) {
     const strip = { stripMetadata: Boolean(job && job.strip_metadata) };
 
     let meta;
-    if (job && job.media_type === 'image') {
+    if (job && job.media_type === 'file') {
+      meta = await stageFile(id, src, job);
+    } else if (job && job.media_type === 'image') {
       let probe;
       try {
         probe = await image.probe(src);
@@ -457,7 +481,7 @@ async function convert(id) {
 
 // mediaType passed in rather than read from the job, so this stays sync.
 function enqueue(id, mediaType) {
-  const lane = mediaType === 'image' ? queue.IMAGE_LANE : queue.MEDIA_LANE;
+  const lane = ['image', 'file'].includes(mediaType) ? queue.IMAGE_LANE : queue.MEDIA_LANE;
   queue.push(() => convert(id), lane);
 }
 

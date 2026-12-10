@@ -105,6 +105,7 @@ const createLimiter = rateLimit({
   legacyHeaders: false,
   message: { error: 'Too many uploads from this IP, try again later' },
 });
+app.use('/files', uploadsRouter('files', { statusOnly: true }));
 app.post('/files', createLimiter, (req, res) => tusServer.handle(req, res));
 
 // tus needs the raw request stream — no body parsers on these paths.

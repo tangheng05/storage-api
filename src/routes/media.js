@@ -24,6 +24,7 @@ const KINDS = {
   videos: { public: config.VIDEOS_DIR, private: config.PRIVATE_VIDEOS_DIR },
   audio: { public: config.AUDIO_DIR, private: config.PRIVATE_AUDIO_DIR },
   images: { public: config.IMAGES_DIR, private: config.PRIVATE_IMAGES_DIR },
+  files: { public: null, private: config.PRIVATE_FILES_DIR },
 };
 
 // Anchored; extension holds no dot or slash, so a filename can't walk out of its directory.
@@ -72,6 +73,9 @@ router.post('/:kind/:file/visibility', requireUploadKey, async (req, res) => {
   const parsed = parseFile(req.params.kind, req.params.file);
   if (!parsed) {
     return res.status(400).json({ error: 'Invalid media reference' });
+  }
+  if (!parsed.dirs.public) {
+    return res.status(409).json({ error: 'always_private' });
   }
 
   const { dirs, id, file } = parsed;
@@ -494,6 +498,18 @@ router.post('/:kind/:file/arweave', foreverLimiter, requireArweaveKey, async (re
   return res.status(202).json({ id, queued: true, arweave_state: 'pending', url: job.url });
 });
 
+// The seller's file name, with no path or control characters, and always the stored extension.
+function downloadName(job, file) {
+  const ext = path.extname(file);
+  const original = path.basename(String((job && job.filename) || ''));
+  const base = path.basename(original, path.extname(original))
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001f\u007f"\\]/g, '')
+    .trim()
+    .slice(0, 150);
+  return `${base || path.basename(file, ext)}${ext}`;
+}
+
 // No membership logic by design: the main API decides who is entitled and proves
 // it with a signature; we only check the signature is ours and still fresh.
 router.get('/:kind/:file', async (req, res) => {
@@ -526,6 +542,11 @@ router.get('/:kind/:file', async (req, res) => {
   // The URL is per viewer; the protection collapses if a proxy caches it.
   res.setHeader('Cache-Control', 'private, no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
+
+  if (req.params.kind === 'files') {
+    const job = await jobs.get(parsed.id).catch(() => null);
+    res.attachment(downloadName(job, file));
+  }
 
   if (config.USE_X_ACCEL) {
     // nginx streams it from disk (range requests, sendfile) after we authorize.

@@ -28,7 +28,9 @@ function cachedUrls(kind, id, job) {
 
 // `fields` are the job columns that type reports; `files` lists every path
 // the bytes could occupy -- public, premium, and still at the scan gate.
-const MEDIA_TYPES = { images: 'image', videos: 'video', audio: 'audio' };
+const MEDIA_TYPES = {
+  images: 'image', videos: 'video', audio: 'audio', files: 'file',
+};
 
 const KINDS = {
   images: {
@@ -53,6 +55,14 @@ const KINDS = {
       path.join(config.PENDING_THUMBS_DIR, `${id}.jpg`),
     ],
   },
+  files: {
+    noun: 'file',
+    fields: [],
+    files: (id, job) => (job && job.ext ? [
+      path.join(config.PRIVATE_FILES_DIR, `${id}${job.ext}`),
+      path.join(config.PENDING_FILES_DIR, `${id}${job.ext}`),
+    ] : []),
+  },
   audio: {
     noun: 'audio file',
     fields: ['duration_sec'],
@@ -66,7 +76,8 @@ const KINDS = {
 
 const pick = (job, keys) => Object.fromEntries(keys.map((k) => [k, job[k]]));
 
-function makeRouter(kind) {
+// `statusOnly` for /files, where DELETE /files/:id belongs to tus.
+function makeRouter(kind, { statusOnly = false } = {}) {
   const { noun, fields, files } = KINDS[kind];
   const router = express.Router();
 
@@ -99,6 +110,8 @@ function makeRouter(kind) {
     }
   });
 
+  if (statusOnly) return router;
+
   router.delete('/:id', requireUploadKey, validateId, async (req, res, next) => {
     try {
       const { id } = req.params;
@@ -124,7 +137,7 @@ function makeRouter(kind) {
         return res.status(409).json({ error: 'arweave_upload_in_progress', message: 'A permanent copy is being written; retry once arweave_state settles' });
       }
       await Promise.all([
-        ...files(id).map((p) => fsp.rm(p, { force: true })),
+        ...files(id, job).map((p) => fsp.rm(p, { force: true })),
         fsp.rm(path.join(config.TUS_DIR, id), { force: true }),
         fsp.rm(path.join(config.TUS_DIR, `${id}.json`), { force: true }),
       ]);

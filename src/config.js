@@ -46,12 +46,15 @@ module.exports = {
   PENDING_AUDIO_DIR: resolveDir(process.env.PENDING_AUDIO_DIR, './data/pending/audio'),
   PENDING_IMAGES_DIR: resolveDir(process.env.PENDING_IMAGES_DIR, './data/pending/images'),
   PENDING_THUMBS_DIR: resolveDir(process.env.PENDING_THUMBS_DIR, './data/pending/thumbnails'),
+  PENDING_FILES_DIR: resolveDir(process.env.PENDING_FILES_DIR, './data/pending/files'),
 
   // Paywalled: nginx must NOT map these publicly, reachable only through /media/... with a valid signature.
   PRIVATE_VIDEOS_DIR: resolveDir(
     process.env.PRIVATE_VIDEOS_DIR,
     './data/private/videos',
   ),
+  // Digital product files: always private, never on a CDN, S5 or Sia.
+  PRIVATE_FILES_DIR: resolveDir(process.env.PRIVATE_FILES_DIR, './data/private/files'),
   PRIVATE_AUDIO_DIR: resolveDir(
     process.env.PRIVATE_AUDIO_DIR,
     './data/private/audio',
@@ -82,6 +85,7 @@ module.exports = {
   UPLOAD_EXPIRY_MS: num(process.env.UPLOAD_EXPIRY_MS, 24 * 60 * 60 * 1000),
 
   MAX_IMAGE_BYTES: num(process.env.MAX_IMAGE_BYTES, 20 * 1024 * 1024),
+  MAX_FILE_BYTES: num(process.env.MAX_FILE_BYTES, 500 * 1024 * 1024),
   MAX_IMAGE_DIMENSION: num(process.env.MAX_IMAGE_DIMENSION, 2560),
   IMAGE_QUALITY: num(process.env.IMAGE_QUALITY || process.env.IMAGE_WEBP_QUALITY, 82),
   // Guards against decompression bombs: a few-KB PNG can expand to gigapixels.
