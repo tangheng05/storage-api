@@ -10,6 +10,7 @@ const { requireUploadKey, requireArweaveKey, isAuthorized } = require('../middle
 const { verify } = require('../utils/signed_url');
 const sia = require('../services/sia');
 const mirror = require('../services/mirror');
+const restore = require('../services/restore');
 const cdnCache = require('../services/cdn');
 const queue = require('../services/queue');
 const forever = require('../services/forever');
@@ -522,9 +523,10 @@ router.delete('/files/:file', requireUploadKey, async (req, res, next) => {
       path.join(config.TUS_DIR, parsed.id),
       path.join(config.TUS_DIR, `${parsed.id}.json`),
     ].map((p) => fs.rm(p, { force: true })));
+    const storage = await mirror.purge(job);
     await jobs.remove(parsed.id);
-    logger.info({ id: parsed.id }, 'product file deleted');
-    return res.json({ deleted: parsed.id });
+    logger.info({ id: parsed.id, storage }, 'product file deleted');
+    return res.json({ deleted: parsed.id, storage });
   } catch (err) {
     return next(err);
   }
@@ -568,7 +570,11 @@ router.get('/:kind/:file', async (req, res) => {
 
   const filePath = path.join(dirs.private, file);
   if (!(await exists(filePath))) {
-    return res.status(403).json({ error: 'Forbidden' });
+    // Past the signature check; the job must still name this exact file.
+    const job = await jobs.get(parsed.id).catch(() => null);
+    const restored = job && job.state === 'ready' && mirror.localPathFor(job, file) === filePath
+      && await restore.restoreIfPublished(job, 'main', filePath);
+    if (!restored) return res.status(403).json({ error: 'Forbidden' });
   }
 
   // The URL is per viewer; the protection collapses if a proxy caches it.

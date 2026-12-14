@@ -211,6 +211,98 @@ async function main() {
   await jobs.create(imageId, { state: 'ready', media_type: 'image', ext: '.webp' });
   check('other media is not deletable through this route', (await del(`${imageId}.webp`)).status === 404);
 
+  // --- backed up to Sia (opt-in) ---
+  const store = new Map();
+  const removed = [];
+  let downloads = 0;
+  sia.writeBackend = () => 'sia_sdk';
+  sia.readable = () => true;
+  sia.put = async (backend, args) => {
+    pushed.push(['sia', args]);
+    store.set(args.name, fs.readFileSync(args.filePath));
+    return { ref: args.name, bytes: 1 };
+  };
+  sia.remove = async (backend, ref) => { removed.push(ref); store.delete(ref); };
+  sia.getToFile = async (backend, { ref, filePath }) => {
+    downloads += 1;
+    await new Promise((r) => setTimeout(r, 30));
+    if (!store.has(ref)) throw new Error('not found');
+    fs.writeFileSync(filePath, store.get(ref));
+    return { bytes: store.get(ref).length };
+  };
+  const signed = (file, kind = 'files') => {
+    const e = Math.floor(Date.now() / 1000) + 600;
+    return `${base}/media/${kind}/${file}?exp=${e}&sig=${sign(`${kind}/${file}`, e)}`;
+  };
+
+  pushed.length = 0;
+  config.S5_TYPES = ['image', 'video', 'audio', 'file'];
+  const off = await upload({ kind: 'files', filename: 'off.pdf', filetype: 'application/pdf' }, pdf);
+  await untilReady(off.id);
+  check('without SIA_MIRROR_TYPES=file a sold file stays local', pushed.length === 0
+    && (await jobs.get(off.id)).mirror_state === 'skipped');
+
+  config.SIA_MIRROR_TYPES = ['image', 'file'];
+  config.SIA_SDK_PACK_MIN_BYTES = 1;
+  const on = await upload({ kind: 'files', filename: 'Secret Name.pdf', filetype: 'application/pdf' }, pdf);
+  await untilReady(on.id);
+  const onJob = await jobs.get(on.id);
+  check('with it, the file goes to the write backend only', pushed.length === 1 && pushed[0][0] === 'sia'
+    && !onJob.s5_cid && onJob.storage_backend === 'sia_sdk' && onJob.mirror_state === 'published');
+  check('the key is the stored name, not the seller filename', onJob.sia_key === `private/files/${on.id}.pdf`);
+
+  // --- restore on miss ---
+  const onPath = path.join(config.PRIVATE_FILES_DIR, `${on.id}.pdf`);
+  fs.rmSync(onPath);
+  check('no signature, no restore', (await fetch(`${base}/media/files/${on.id}.pdf`)).status === 403 && downloads === 0);
+  const burst = await Promise.all([1, 2, 3, 4].map(() => fetch(signed(`${on.id}.pdf`))));
+  const bodies = await Promise.all(burst.map(async (r) => Buffer.from(await r.arrayBuffer())));
+  check('a signed download restores the file', burst.every((r) => r.status === 200)
+    && bodies.every((b) => b.equals(pdf)) && fs.readFileSync(onPath).equals(pdf));
+  check('a burst downloads it once', downloads === 1);
+  check('no temp files left behind', fs.readdirSync(config.PRIVATE_FILES_DIR).every((f) => !f.includes('.restoring-')));
+
+  fs.rmSync(onPath);
+  const key = onJob.sia_key;
+  const kept = store.get(key);
+  store.delete(key);
+  check('missing on Sia is still refused', (await fetch(signed(`${on.id}.pdf`))).status === 403 && !fs.existsSync(onPath));
+  store.set(key, Buffer.concat([kept, Buffer.from('x')]));
+  check('a wrong size is refused and not kept', (await fetch(signed(`${on.id}.pdf`))).status === 403 && !fs.existsSync(onPath));
+  store.set(key, kept);
+
+  // Public, non-S5 image through /cdn, and the private-job guard on the same route.
+  const pubId = '01J00000000000000000000PBA';
+  const pubBytes = crypto.randomBytes(300);
+  const pubPath = path.join(config.IMAGES_DIR, `${pubId}.webp`);
+  await jobs.create(pubId, {
+    state: 'ready', media_type: 'image', ext: '.webp', visibility: 'public', url: `x/${pubId}.webp`,
+    storage_backend: 'sia_sdk', sia_key: 'public/images/pub.webp', mirror_state: 'published',
+  });
+  store.set('public/images/pub.webp', pubBytes);
+  const cdn = await fetch(`${base}/cdn/images/${pubId}.webp`);
+  check('the CDN restores a public non-S5 file', cdn.status === 200
+    && Buffer.from(await cdn.arrayBuffer()).equals(pubBytes) && fs.existsSync(pubPath));
+  fs.rmSync(pubPath);
+  await jobs.patch(pubId, { mirror_state: 'failed' });
+  check('only a published slot is restored', (await fetch(`${base}/cdn/images/${pubId}.webp`)).status === 404);
+  await jobs.patch(pubId, { mirror_state: 'published' });
+  const before = downloads;
+  const privId = '01J00000000000000000000PRV';
+  await jobs.create(privId, {
+    state: 'ready', media_type: 'image', ext: '.webp', visibility: 'private',
+    storage_backend: 'sia_sdk', sia_key: 'private/images/prv.webp', mirror_state: 'published',
+  });
+  store.set('private/images/prv.webp', pubBytes);
+  check('a private job on the CDN is 404 and not restored', (await fetch(`${base}/cdn/images/${privId}.webp`)).status === 404
+    && downloads === before);
+
+  // --- delete purges the Sia copy ---
+  const delOn = await del(`${on.id}.pdf`);
+  const delBody = await delOn.json();
+  check('delete withdraws the Sia copy', delOn.status === 200 && removed.includes(key) && !store.has(key));
+  check('and reports it', delBody.deleted === on.id && /sia_sdk:deleted/.test(delBody.storage.main));
+
   server.close();
   fs.rmSync(root, { recursive: true, force: true });
   console.log(`${passed} checks passed`);

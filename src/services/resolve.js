@@ -4,6 +4,7 @@ const config = require('./../config');
 const jobs = require('./jobs');
 const s5 = require('./s5');
 const mirror = require('./mirror');
+const restore = require('./restore');
 const { exists } = require('../utils/fs');
 
 /*
@@ -101,7 +102,11 @@ async function locate({ kind, file, allowPrivate = false, owner = null }) {
 
   // Awaiting /promote, or s3d/local-only.
   const localPath = localPathOf(job, kind, file);
-  if (!localPath || !(await exists(localPath))) return { ok: false, status: 404 };
+  if (!localPath) return { ok: false, status: 404 };
+  if (!(await exists(localPath))) {
+    const slot = kind === 'thumbnails' ? 'thumb' : 'main';
+    if (!(await restore.restoreIfPublished(job, slot, localPath))) return { ok: false, status: 404 };
+  }
 
   return { ok: true, id, kind, file, cid: null, localPath, job, contentType };
 }

@@ -90,6 +90,23 @@ Suggested rollout, so a problem shows up on the least valuable data first:
 5. After a day, run `scripts/sia-sdk-status.js` and confirm the packer flushed.
 6. Then set `SIA_MIRROR_TYPES=image` (or more types).
 
+## Product files
+
+Paid product files are backed up only when `SIA_MIRROR_TYPES` includes `file`.
+They go to the write backend under `private/files/<id><ext>` (never the seller's
+filename), never to S5, and `DELETE /media/files/:file` removes the Sia copy and
+returns the purge report as `storage`.
+
+## Restore on miss
+
+If a job has no CID, its local file is missing and its slot is `published` with a
+key on a readable backend, `/cdn` and signed `/media` download it back to the
+same path and serve it, after the usual auth checks. Concurrent requests share
+one download. The restore is checked against `sha256` when the job has one
+(documents), else against `size` for product files; images and video are not
+checked, since their stored size differs from the upload. A failed restore is a
+normal 404 (403 on `/media`), logged as a warning.
+
 ## How objects are recorded
 
 Job records are unchanged JSON. For SDK jobs:

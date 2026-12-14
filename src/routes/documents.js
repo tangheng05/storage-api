@@ -7,7 +7,7 @@ const { randomId } = require('../utils/id');
 const config = require('../config');
 const jobs = require('../services/jobs');
 const mirror = require('../services/mirror');
-const sia = require('../services/sia');
+const restore = require('../services/restore');
 const logger = require('../services/logger');
 const rateLimit = require('express-rate-limit');
 const { requireUploadKey, requireArweaveKey } = require('../middleware/auth');
@@ -113,20 +113,7 @@ router.post('/', requireUploadKey, rawBody, async (req, res, next) => {
 const localDocument = async (req) => {
   const filePath = pathFor(req.docId);
   if (await exists(filePath)) return filePath;
-  const key = req.docJob[mirror.SLOTS.main.key];
-  const backend = mirror.slotBackend(req.docJob, 'main');
-  if (!key || !sia.readable(backend)) return null;
-  await sia.getToFile(backend, { ref: key, filePath });
-  const restored = crypto.createHash('sha256').update(await fsp.readFile(filePath)).digest('hex');
-  if (req.docJob.sha256 && restored !== req.docJob.sha256) {
-    await fsp.rm(filePath, { force: true });
-    logger.error({ id: req.docId, key, expected: req.docJob.sha256, got: restored }, 'restored document does not match its commitment');
-    const err = new Error('restored_document_hash_mismatch');
-    err.status = 502;
-    throw err;
-  }
-  logger.info({ id: req.docId, key }, 'document restored from s3d');
-  return filePath;
+  return (await restore.restore(req.docJob, 'main', filePath)) ? filePath : null;
 };
 
 router.get('/:id', requireUploadKey, normalizeId, loadDoc, async (req, res, next) => {

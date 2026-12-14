@@ -59,6 +59,10 @@ flowchart LR
   private later, so set `visibility: 'private'` when uploading.
 - **Deferred:** `defer_publish` keeps a file local until `/promote`. Use it
   for drafts.
+- **Product files:** local only unless `SIA_MIRROR_TYPES` includes `file`, then
+  backed up to Sia (never S5) and purged on delete.
+- **Restore on miss:** a missing local file with a Sia copy is fetched back and
+  served, once per path, with a size or sha256 check where one is recorded.
 - **Documents:** post text is stored on disk and in s3d (or the Sia SDK), never on S5.
 - **Delete** removes the local file and the S5 blob, so the CID stops working.
 

@@ -38,8 +38,8 @@ const SLOTS = {
 
 // null means local disk only, which is a supported state.
 function backendFor({ mediaType, visibility = 'public' }) {
-  // Sold files stay on this disk only.
-  if (mediaType === 'file') return null;
+  // Sold files are private: Sia when opted in, never S5, whose CID is a permanent public grant.
+  if (mediaType === 'file') return config.SIA_MIRROR_TYPES.includes('file') ? sia.writeBackend() : null;
   // Before the visibility branch so no flag combination sends text to S5,
   // which can never erase anything.
   if (mediaType === 'document') return sia.writeBackend();
