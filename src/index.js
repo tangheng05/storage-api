@@ -57,6 +57,10 @@ setInterval(() => {
 app.listen(config.PORT, () => {
   logger.info({ port: config.PORT, base_url: config.PUBLIC_BASE_URL }, 'storage api started');
 
+  if (config.SIA_ENABLED && !sia.writeBackend()) {
+    logger.error({ driver: config.SIA_DRIVER }, 'SIA DRIVER NOT USABLE, new uploads stay on local disk only');
+  }
+
   // Deferred: listByState parses every job file synchronously, and these jobs
   // are already serving correctly, so nothing waits on this.
   setImmediate(() => {
