@@ -115,6 +115,17 @@ module.exports = {
   // Controls whether the SDK sends x-amz-checksum-crc32, which some gateways without flexible-checksum support reject.
   SIA_S3_CHECKSUMS: process.env.SIA_S3_CHECKSUMS || 'when_supported',
 
+  SIA_DRIVER: (process.env.SIA_DRIVER || 's3d').toLowerCase(),
+  SIA_SDK_INDEXER_URL: trimSlash(process.env.SIA_SDK_INDEXER_URL) || 'https://sia.storage',
+  SIA_SDK_APP_KEY: process.env.SIA_SDK_APP_KEY || '',
+  // sha256('serey-storage-api'). Part of app key derivation: changing it orphans every stored object.
+  SIA_SDK_APP_ID: process.env.SIA_SDK_APP_ID || '52d007da1c359db05cd2f8311db536ddad7a532ce242ae8ac911618961856812',
+  SIA_SDK_APP_NAME: process.env.SIA_SDK_APP_NAME || 'Serey Storage',
+  SIA_SDK_APP_DESCRIPTION: process.env.SIA_SDK_APP_DESCRIPTION || 'Media and document storage for Serey',
+  SIA_SDK_SERVICE_URL: process.env.SIA_SDK_SERVICE_URL || '',
+  SIA_SDK_PACK_MIN_BYTES: num(process.env.SIA_SDK_PACK_MIN_BYTES, 40 * 1024 * 1024),
+  SIA_SDK_PACK_MAX_AGE_HOURS: num(process.env.SIA_SDK_PACK_MAX_AGE_HOURS, 24),
+
   // Public media only: a CID *is* the permission, so an S5 publish cannot be undone.
   S5_ENABLED: process.env.S5_ENABLED === 'true',
   S5_NODE_URL: trimSlash(process.env.S5_NODE_URL),
