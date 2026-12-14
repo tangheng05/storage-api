@@ -10,11 +10,15 @@
 const crypto = require('crypto');
 const readline = require('readline/promises');
 
-const USAGE = `Usage: node scripts/sia-sdk-connect.js [--check | --help]
+const USAGE = `Usage: node scripts/sia-sdk-connect.js [--check | --new-key | --help]
 
   (no flag)  Request approval from the indexer, register, and print SIA_SDK_APP_KEY.
+             If this app is already registered, the original recovery phrase is required.
+  --new-key  Allow a new app key for an app that is already registered. WARNING: objects
+             stored under the old key become unreadable under the new one.
   --check    Upload, download, verify and delete a 1 MiB object using SIA_SDK_APP_KEY.
-             Temporarily uses one slab of quota; it is freed when the object is deleted.
+             Temporarily uses one slab of quota; deleting the object only unpins it, and
+             the space is reclaimed once unused slabs are pruned (the server does this hourly).
   --help     Show this message.`;
 
 const MiB = 1024 * 1024;
@@ -36,7 +40,7 @@ async function loadSdk() {
   return sia;
 }
 
-async function connect() {
+async function connect(newKey) {
   // Required lazily so --help works without the service's required env vars.
   const config = require('../src/config');
   const { appMetadata } = require('../src/services/sia/sdk');
@@ -49,19 +53,26 @@ async function connect() {
   console.log('Approved.\n');
 
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  const reconnecting = builder.reconnecting();
   let phrase;
   try {
-    phrase = (await rl.question('Recovery phrase (leave blank to generate a new one): ')).trim();
+    phrase = (await rl.question(reconnecting
+      ? 'Recovery phrase this app was first registered with: '
+      : 'Recovery phrase (leave blank to generate a new one): ')).trim();
   } finally {
     rl.close();
   }
 
+  if (reconnecting && !phrase && !newKey) {
+    fail('this app is already registered, so the original recovery phrase is required (or pass --new-key).');
+  }
   if (phrase) {
     sia.validateRecoveryPhrase(phrase);
-    if (builder.reconnecting() && !(await builder.matchesExistingAppKey(phrase))) {
-      console.warn('Warning: this phrase does not match the key already registered for this app; a new app key will be created.');
+    if (reconnecting && !newKey && !(await builder.matchesExistingAppKey(phrase))) {
+      fail('this phrase does not match the key already registered for this app (or pass --new-key, which orphans existing objects).');
     }
-  } else {
+  }
+  if (!phrase) {
     phrase = sia.generateRecoveryPhrase();
     console.log(`\n  ${phrase}\n\nWrite this down and keep it off the server. It is never stored.\n`);
   }
@@ -82,7 +93,7 @@ async function check() {
   const sdk = await builder.connected(new sia.AppKey(Buffer.from(config.SIA_SDK_APP_KEY, 'hex')));
   if (!sdk) fail('app key not registered with this indexer for this app id');
 
-  console.log('Note: this check temporarily uses one slab of quota, freed on delete.\n');
+  console.log('Note: this check temporarily uses one slab of quota; it is reclaimed once unused slabs are pruned, not on delete.\n');
   let passed = true;
   const step = (name, ok, detail = '') => {
     passed = passed && ok;
@@ -130,7 +141,7 @@ async function main() {
   const args = process.argv.slice(2);
   if (args.includes('--help') || args.includes('-h')) return console.log(USAGE);
   if (args.includes('--check')) return check();
-  return connect();
+  return connect(args.includes('--new-key'));
 }
 
 main().catch((err) => fail(err.message));

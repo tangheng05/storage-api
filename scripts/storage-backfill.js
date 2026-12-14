@@ -42,6 +42,8 @@ async function main() {
     // Awaiting /promote, not a gap. Pushing these is the permanent publish the
     // deferral exists to avoid.
     .filter((job) => INCLUDE_DEFERRED || job.mirror_state !== 'deferred')
+    // Already queued for a packed upload; pushing it here would double it.
+    .filter((job) => job.mirror_state !== 'packing')
     .filter((job) => !ONLY_TYPE || job.media_type === ONLY_TYPE)
     // A type that is still unlisted is a deliberate exclusion, not a gap.
     .filter((job) => mirror.backendFor({

@@ -1,4 +1,5 @@
 const fsp = require('fs/promises');
+const path = require('path');
 
 const config = require('../../config');
 const jobs = require('../jobs');
@@ -13,7 +14,11 @@ const sdk = require('./sdk');
 
 const BACKEND = 'sia_sdk';
 
+const LOCK_PATH = path.join(path.dirname(config.JOBS_DIR), '.sia-pack.lock');
+
 let scheduled = false;
+let started = false;
+let queuedBytes = 0;
 
 // Every 'packing' slot with its local file size; bytes is null when the file is gone.
 async function collect() {
@@ -25,6 +30,7 @@ async function collect() {
       const target = mirror.slotTarget(job, slot);
       if (!target) return;
       entries.push({
+        job,
         id: job.id,
         slot,
         filePath: target.filePath,
@@ -58,10 +64,53 @@ function withdraw(ref) {
   });
 }
 
+function alive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === 'EPERM';
+  }
+}
+
+// An empty lock may be one another process has opened but not yet written its pid to.
+async function justCreated() {
+  const stat = await fsp.stat(LOCK_PATH).catch(() => null);
+  return !!stat && Date.now() - stat.mtimeMs < 60 * 1000;
+}
+
+// Exclusive across processes: the server and `sia-sdk-status.js --flush` must not pack the same slots twice.
+async function acquireLock() {
+  await fsp.mkdir(path.dirname(LOCK_PATH), { recursive: true });
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      const handle = await fsp.open(LOCK_PATH, 'wx');
+      // eslint-disable-next-line no-await-in-loop
+      await handle.writeFile(String(process.pid));
+      // eslint-disable-next-line no-await-in-loop
+      await handle.close();
+      return true;
+    } catch (err) {
+      if (err.code !== 'EEXIST') throw err;
+      // eslint-disable-next-line no-await-in-loop
+      const pid = parseInt(await fsp.readFile(LOCK_PATH, 'utf8').catch(() => ''), 10);
+      if (pid ? alive(pid) : await justCreated()) return false;
+      // eslint-disable-next-line no-await-in-loop
+      await fsp.rm(LOCK_PATH, { force: true });
+    }
+  }
+  return false;
+}
+
 // Never throws: it runs on the publish lane and from a script.
 async function flush({ force = false } = {}) {
   const outcome = { state: 'idle', published: 0, failed: 0, orphaned: 0 };
+  let locked = false;
   try {
+    locked = await acquireLock();
+    if (!locked) return { ...outcome, state: 'busy' };
+    queuedBytes = 0;
     const entries = await collect();
     if (!entries.length) return outcome;
     if (!force && !due(entries)) return { ...outcome, state: 'waiting' };
@@ -98,23 +147,33 @@ async function flush({ force = false } = {}) {
       if (error) {
         outcome.failed += 1;
         logger.error({ id, slot, err: error.message }, 'packed upload failed, will retry');
+        // Out of the due set; the hourly retry sweep re-queues it with a fresh `since`.
         // eslint-disable-next-line no-await-in-loop
-        await jobs.patch(id, { [fields.error]: error.message }).catch(() => {});
+        await jobs.patch(id, {
+          [fields.state]: 'failed',
+          [fields.error]: error.message,
+          [fields.since]: null,
+        }).catch(() => {});
         continue;
       }
       // eslint-disable-next-line no-await-in-loop
-      const patched = await jobs.patch(id, {
+      const patch = {
+        [fields.backend]: BACKEND,
         [fields.key]: ref,
         [fields.state]: 'published',
         [fields.error]: null,
         [fields.since]: null,
-      });
+      };
+      // eslint-disable-next-line no-await-in-loop
+      const patched = await jobs.patch(id, patch);
       if (!patched) {
         logger.warn({ id, slot }, 'job deleted during a packed upload, withdrawn');
         // eslint-disable-next-line no-await-in-loop
         await withdraw(ref);
         continue;
       }
+      // eslint-disable-next-line no-await-in-loop
+      await mirror.dropReplaced(present[i].job, slot, patch);
       outcome.published += 1;
     }
     if (outcome.published) {
@@ -124,13 +183,15 @@ async function flush({ force = false } = {}) {
   } catch (err) {
     logger.error({ err: err.message }, 'packer flush failed');
     return { ...outcome, state: 'failed' };
+  } finally {
+    if (locked) await fsp.rm(LOCK_PATH, { force: true });
   }
 }
 
 // One pending flush at a time. A slot whose 'packing' patch lands after the
-// flush has looked is picked up by the next publish or the hourly tick.
+// flush has looked is picked up by the next flush or the hourly tick.
 function schedule() {
-  if (scheduled) return;
+  if (!started || scheduled) return;
   scheduled = true;
   queue.push(() => {
     scheduled = false;
@@ -138,4 +199,31 @@ function schedule() {
   }, queue.PUBLISH_LANE);
 }
 
-module.exports = { collect, due, flush, schedule };
+// Called per queued file: a flush is only worth queueing once a slab's worth is waiting.
+// Age-based flushes are left to the hourly tick, so no upload scans every job.
+function note(bytes) {
+  if (!started) return;
+  queuedBytes += bytes;
+  if (queuedBytes >= config.SIA_SDK_PACK_MIN_BYTES) schedule();
+}
+
+// Never throws. Flush what is due, and release the space of deleted objects.
+async function tick() {
+  if (!sia.readable(BACKEND)) return;
+  schedule();
+  try {
+    await sdk.prune();
+  } catch (err) {
+    logger.error({ err: err.message }, 'sia slab prune failed');
+  }
+}
+
+// Server only: scripts that publish must never flush on their own.
+function start() {
+  if (started) return;
+  started = true;
+  if (sia.readable(BACKEND)) schedule();
+  setInterval(tick, 60 * 60 * 1000).unref();
+}
+
+module.exports = { collect, due, flush, schedule, note, start, tick };

@@ -14,6 +14,10 @@ const crypto = require('crypto');
 const assert = require('assert');
 const { Readable } = require('stream');
 
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sia-sdk-jobs-'));
+process.env.JOBS_DIR = path.join(tmp, 'jobs');
+process.env.DOCUMENTS_DIR = path.join(tmp, 'documents');
+process.env.SIA_PUBLIC_BASE_URL = 'https://s3d.example';
 process.env.UPLOAD_API_KEY = process.env.UPLOAD_API_KEY || 'sia-test';
 process.env.SIA_ENABLED = 'true';
 process.env.SIA_DRIVER = 'sdk';
@@ -40,11 +44,17 @@ function fakeSdk() {
   const fake = {
     down: false,
     objects,
+    uploads: 0,
+    pruned: 0,
+    async pruneSlabs() {
+      fake.pruned += 1;
+    },
     guard() {
       if (fake.down) throw new Error('app error: indexer unreachable');
     },
     async uploadPath(obj, filePath) {
       fake.guard();
+      fake.uploads += 1;
       const bytes = fs.readFileSync(filePath);
       counter += 1;
       const id = sha256(Buffer.concat([bytes, Buffer.from(String(counter))]));
@@ -166,6 +176,89 @@ async function main() {
   check('an s5 job with a sia_key routes to s3d', calls.length === 1 && sia.backendOf('s5') === 's3d');
   Object.assign(s3d, orig);
 
+  // Per-slot backends, replaced objects, failed publishes and forced retries.
+  const jobsSvc = require('../src/services/jobs');
+  const config = require('../src/config');
+  fs.mkdirSync(config.JOBS_DIR, { recursive: true });
+  fs.mkdirSync(config.DOCUMENTS_DIR, { recursive: true });
+  const s3dCalls = [];
+  Object.assign(s3d, {
+    remove: async (ref) => { s3dCalls.push(['remove', ref]); },
+    setVisibility: async ({ ref, kind, file, visibility }) => {
+      s3dCalls.push(['move', ref]);
+      return { ref: sia.buildKey({ kind, file, visibility }) };
+    },
+  });
+
+  const mixed = { id: ID, storage_backend: 'sia_sdk', sia_key: 'main-key', sia_thumb_key: 'public/thumbnails/x.jpg', thumb_backend: 's3d' };
+  check('slotBackend reads each slot\'s own backend', mirror.slotBackend(mixed, 'main') === 'sia_sdk'
+    && mirror.slotBackend(mixed, 'thumb') === 's3d');
+  check('a legacy thumb follows the main slot', mirror.slotBackend({ storage_backend: 'sia_sdk' }, 'thumb') === 'sia_sdk'
+    && mirror.slotBackend({}, 'main') === 's3d');
+  const mainObj = await sia.put('sia_sdk', { name: 'n', filePath: doc });
+  const purged = await mirror.purge({ ...mixed, sia_key: mainObj.ref });
+  check('purge deletes the thumb on its own backend', purged.thumb === 's3d:deleted' && purged.main === 'sia_sdk:deleted'
+    && s3dCalls.some((c) => c[0] === 'remove' && c[1] === 'public/thumbnails/x.jpg')
+    && (await sia.head('sia_sdk', mainObj.ref)) === null);
+
+  const SW = '01J0000000000000000000000B';
+  const swFile = `${SW}.json`;
+  fs.writeFileSync(path.join(config.DOCUMENTS_DIR, swFile), docBytes);
+  const swOldKey = `private/documents/${swFile}`;
+  await jobsSvc.create(SW, {
+    state: 'ready', media_type: 'document', visibility: 'private', url: `http://x/documents/${swFile}`,
+    storage_backend: 's3d', sia_key: swOldKey, mirror_state: 'failed',
+  });
+  s3dCalls.length = 0;
+  await mirror.retry(SW);
+  const switched = await jobsSvc.get(SW);
+  check('retry after a driver switch moves the slot to sia_sdk', switched.storage_backend === 'sia_sdk'
+    && switched.sia_key !== swOldKey && fake.objects.has(switched.sia_key));
+  check('the replaced s3d object is removed on s3d', s3dCalls.length === 1
+    && s3dCalls[0][0] === 'remove' && s3dCalls[0][1] === swOldKey);
+
+  fake.down = true;
+  await jobsSvc.patch(SW, { mirror_state: 'failed' });
+  await mirror.retry(SW);
+  fake.down = false;
+  const kept = await jobsSvc.get(SW);
+  check('a failed publish keeps the last good key and backend', kept.mirror_state === 'failed'
+    && kept.sia_key === switched.sia_key && kept.storage_backend === 'sia_sdk' && /unreachable/.test(kept.mirror_error));
+  const noCopy = await mirror.publish({
+    id: SW, kind: 'documents', mediaType: 'document', file: swFile, filePath: doc, visibility: 'private',
+  });
+  check('a publish with no existing copy still publishes', noCopy.patch.mirror_state === 'published');
+
+  await jobsSvc.patch(SW, { mirror_state: 'published', mirror_error: null });
+  const uploads = fake.uploads;
+  await mirror.retry(SW, { force: true });
+  check('a forced retry of a live sdk object does not re-upload', fake.uploads === uploads
+    && (await jobsSvc.get(SW)).sia_key === switched.sia_key);
+  fake.objects.delete(switched.sia_key);
+  await mirror.retry(SW, { force: true });
+  const reuploaded = await jobsSvc.get(SW);
+  check('a forced retry re-uploads when the object is gone', fake.uploads === uploads + 1
+    && reuploaded.sia_key !== switched.sia_key && fake.objects.has(reuploaded.sia_key));
+
+  // SIA_DRIVER=sdk but the sdk unusable: existing s3d objects must still move and serve.
+  const MV = '01J0000000000000000000000C';
+  await jobsSvc.create(MV, {
+    state: 'ready', media_type: 'image', visibility: 'public', url: `http://x/images/${MV}.webp`,
+    storage_backend: 's3d', sia_key: `public/images/${MV}.webp`, mirror_state: 'published',
+  });
+  config.SIA_SDK_APP_KEY = '';
+  s3dCalls.length = 0;
+  const media = require('../src/routes/media');
+  const moved2 = await media.reconcileSia({ id: MV, kind: 'images', file: `${MV}.webp`, target: 'private' });
+  check('reconcileSia still moves s3d objects when the sdk is unusable', sia.enabled() === false
+    && s3dCalls.length === 1 && moved2.sia_key === `private/images/${MV}.webp`);
+  check('s3d public urls and anyReadable ignore the write driver', sia.anyReadable() === true
+    && mirror.publicUrl('s3d', 'images', 'a.webp') === 'https://s3d.example/images/a.webp');
+  config.SIA_SDK_APP_KEY = process.env.SIA_SDK_APP_KEY;
+
+  await sdk.prune();
+  check('sdk.prune calls pruneSlabs', fake.pruned === 1);
+
   process.env.SIA_SDK_APP_KEY = '';
   ['../src/config', '../src/services/sia/sdk', '../src/services/sia'].forEach((m) => {
     delete require.cache[require.resolve(m)];
@@ -173,6 +266,7 @@ async function main() {
   check('no app key means no write backend', require('../src/services/sia').writeBackend() === null);
 
   console.log(`\n${passed} checks passed`);
+  fs.rmSync(tmp, { recursive: true, force: true });
 }
 
 main().catch((err) => {

@@ -38,6 +38,11 @@ function readable(backend) {
   return driver(backend).enabled();
 }
 
+// True if any registered driver can serve existing objects, whatever SIA_DRIVER says.
+function anyReadable() {
+  return Object.values(BACKENDS).some((d) => d.enabled());
+}
+
 module.exports = {
   buildKey,
   writeBackend,
@@ -46,6 +51,7 @@ module.exports = {
   backendOf,
   driver,
   readable,
+  anyReadable,
   put: (backend, args) => driver(backend).put(args),
   head: (backend, ref) => driver(backend).head(ref),
   getToFile: (backend, args) => driver(backend).getToFile(args),

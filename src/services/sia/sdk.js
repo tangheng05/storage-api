@@ -165,6 +165,12 @@ async function remove(ref) {
   }
 }
 
+// Deleting an object only unpins it; its space comes back once unused slabs are pruned.
+async function prune() {
+  if (!enabled()) throw new Error('sia_not_configured');
+  await (await client()).pruneSlabs();
+}
+
 // Objects are encrypted and private either way; access is enforced by our routes.
 async function setVisibility({ ref }) {
   return { ref };
@@ -214,6 +220,7 @@ module.exports = {
   head,
   getToFile,
   remove,
+  prune,
   setVisibility,
   account,
   listObjects,

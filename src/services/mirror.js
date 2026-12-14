@@ -29,6 +29,7 @@ const SLOTS = {
   thumb: {
     cid: 's5_thumb_cid',
     key: 'sia_thumb_key',
+    backend: 'thumb_backend',
     state: 'thumb_state',
     error: 'thumb_error',
     since: 'thumb_packing_since',
@@ -77,7 +78,7 @@ function publicCid(job) {
 // Opt-in via SIA_PUBLIC_BASE_URL; without it the push is backup-only and the
 // URL stays local. S5 has no such mode.
 function s3dServing() {
-  return sia.enabled() && !!config.SIA_PUBLIC_BASE_URL;
+  return sia.readable('s3d') && !!config.SIA_PUBLIC_BASE_URL;
 }
 
 function publicUrl(backend, kind, file) {
@@ -90,7 +91,7 @@ function publicUrl(backend, kind, file) {
 // fatal since the local file is already written and the boot sweep retries.
 async function publish({
   id, kind, mediaType, file, filePath, visibility = 'public', slot = 'main',
-  force = false, defer,
+  force = false, defer, current = null,
 }) {
   const fields = SLOTS[slot];
   const backend = backendFor({ mediaType, visibility });
@@ -127,14 +128,13 @@ async function publish({
     }
 
     // A slab costs the same however little is in it, so small files wait to share one.
-    if (backend === 'sia_sdk' && (await fsp.stat(filePath)).size < config.SIA_SDK_PACK_MIN_BYTES) {
+    const { size } = backend === 'sia_sdk' ? await fsp.stat(filePath) : { size: 0 };
+    if (backend === 'sia_sdk' && size < config.SIA_SDK_PACK_MIN_BYTES) {
       // eslint-disable-next-line global-require
-      require('./sia/packer').schedule();
+      require('./sia/packer').note(size);
       return {
         url: null,
         patch: {
-          ...(fields.backend ? { [fields.backend]: backend } : {}),
-          [fields.key]: null,
           [fields.state]: 'packing',
           [fields.error]: null,
           [fields.since]: new Date().toISOString(),
@@ -155,16 +155,59 @@ async function publish({
     };
   } catch (err) {
     logger.error({ id, backend, slot, err: err.message }, 'publish failed, serving locally');
+    // An existing copy keeps its backend and key; they still describe the last good one.
+    const hasCopy = !!(current && (current[fields.key] || current[fields.cid]));
     return {
       url: backend === 's5' ? publicUrl('s5', kind, file) : null,
       patch: {
-        [fields.backend]: backend,
-        // Recorded even on failure so the retry knows where it was headed.
-        ...(backend === 's3d' ? { [fields.key]: name } : {}),
+        ...(hasCopy ? {} : {
+          [fields.backend]: backend,
+          // Recorded even on failure so the retry knows where it was headed.
+          ...(backend === 's3d' ? { [fields.key]: name } : {}),
+        }),
         [fields.state]: 'failed',
         [fields.error]: err.message,
       },
     };
+  }
+}
+
+// Legacy thumbs have no backend of their own and followed the main slot.
+function slotBackend(job, slot) {
+  const fields = SLOTS[slot];
+  return sia.backendOf(job[fields.backend] || (slot === 'thumb' ? job.storage_backend : null));
+}
+
+async function presentOnSdk(job, slot) {
+  const key = job[SLOTS[slot].key];
+  if (!key || slotBackend(job, slot) !== 'sia_sdk' || !sia.readable('sia_sdk')) return false;
+  try {
+    return (await sia.head('sia_sdk', key)) !== null;
+  } catch (err) {
+    // Unknown, so assume present rather than upload a duplicate.
+    logger.warn({ id: job.id, slot, err: err.message }, 'could not check the existing sdk object');
+    return true;
+  }
+}
+
+// Once `patch` is persisted, removes the object it replaced if that was a different one. Never throws.
+async function dropReplaced(job, slot, patch) {
+  const fields = SLOTS[slot];
+  const oldKey = job[fields.key];
+  const newKey = patch[fields.key];
+  if (!oldKey || !newKey) return;
+  const oldBackend = slotBackend(job, slot);
+  if (oldBackend === patch[fields.backend] && oldKey === newKey) return;
+
+  try {
+    if (!sia.readable(oldBackend)) throw new Error(`${oldBackend} is not usable`);
+    await sia.remove(oldBackend, oldKey);
+    logger.info({ id: job.id, key: oldKey, slot }, `replaced object deleted from ${oldBackend}`);
+  } catch (err) {
+    logger.error(
+      { id: job.id, key: oldKey, slot, err: err.message },
+      `REPLACED ${oldBackend.toUpperCase()} OBJECT NOT DELETED, remove it manually`,
+    );
   }
 }
 
@@ -201,6 +244,10 @@ async function retry(id, { force = false, states = null } = {}) {
       continue;
     }
 
+    // A forced re-push of an SDK object still on the indexer would only duplicate it.
+    // eslint-disable-next-line no-await-in-loop
+    if (force && state === 'published' && (await presentOnSdk(job, slot))) continue;
+
     // eslint-disable-next-line no-await-in-loop
     const { patch } = await publish({
       id,
@@ -213,6 +260,7 @@ async function retry(id, { force = false, states = null } = {}) {
       visibility: job.visibility || 'public',
       slot,
       force,
+      current: job,
     });
     // Never recreates: a job deleted during the push gets what it pushed taken back.
     // eslint-disable-next-line no-await-in-loop
@@ -222,6 +270,8 @@ async function retry(id, { force = false, states = null } = {}) {
       logger.warn({ id, slot }, 'job deleted during a publish retry, withdrawn');
       continue;
     }
+    // eslint-disable-next-line no-await-in-loop
+    await dropReplaced(job, slot, patch);
     logger.info({ id, slot, state: patch[fields.state] }, 'publish retry finished');
   }
 }
@@ -369,7 +419,7 @@ async function purge(job) {
       }
     }
 
-    const backend = sia.backendOf(job.storage_backend);
+    const backend = slotBackend(job, slot);
     if (key && sia.readable(backend)) {
       try {
         // eslint-disable-next-line no-await-in-loop
@@ -400,6 +450,8 @@ module.exports = {
   publish,
   retry,
   purge,
+  slotBackend,
+  dropReplaced,
   recoverOnBoot,
   backendFor,
   isImmutable,

@@ -66,6 +66,11 @@ No schema change; jobs are JSON files.
 
 - `storage_backend` gains `'sia_sdk'`.
 - `sia_key` and `sia_thumb_key` hold the object id for those jobs.
+- Each slot has its own backend (`storage_backend`, `thumb_backend`); reads and
+  deletes use `mirror.slotBackend`, which falls back to `storage_backend` for
+  thumbnails written before `thumb_backend` existed.
+- A failed publish leaves an existing slot's backend and key alone; a
+  successful re-publish deletes the object it replaced.
 - A slot state `packing` (with `packing_since` / `thumb_packing_since`) means
   the file is local and queued for a packed upload.
 - Delete reports `<backend>:deleted`, so s3d jobs still report `s3d:deleted`.
@@ -79,15 +84,20 @@ Files of at least `SIA_SDK_PACK_MIN_BYTES` (default 40 MiB, one slab) upload
 directly. Smaller files get state `packing` and wait. The packer uploads them
 together when the waiting bytes reach the threshold, or the oldest has waited
 `SIA_SDK_PACK_MAX_AGE_HOURS` (default 24). It runs on the single-concurrency
-publish lane, so flushes do not race, and is triggered after each publish, on
-boot and hourly.
+publish lane and takes an exclusive lock file (`.sia-pack.lock` beside
+`JOBS_DIR`), so the server and the status script cannot flush at once. Only the
+server schedules flushes (`packer.start()`): on boot, hourly, and when
+`packer.note(bytes)` has seen `SIA_SDK_PACK_MIN_BYTES` queued since the last
+flush. The hourly tick also calls `pruneSlabs`, which is what reclaims the space
+of deleted objects (the indexer applies its own cutoff).
 
 Each object is pinned and its job patched to `published` immediately, so a
 crash loses at most the unpatched tail. Objects pinned but unrecorded can be
 found with `scripts/sia-sdk-status.js --orphans` (live objects whose id no job
 references). A job deleted during an upload has its object removed. A missing
-local file marks the slot `orphaned`; a failed flush leaves slots `packing`
-with the error in `mirror_error`. The local copy is served until the flush, so
+local file marks the slot `orphaned`; a slot that fails in a flush becomes
+`failed` with the error in `mirror_error`, and the retry sweep re-queues it with
+a fresh `packing_since`. The local copy is served until the flush, so
 waiting is invisible to users. The trade-off (delay against padded slabs)
 matches the daily flush we already run for s3d.
 
@@ -118,7 +128,8 @@ matches the daily flush we already run for s3d.
   with `useClient`: publish, head, restore, purge, not-found as null, outage as
   `failed`, and old s3d jobs still dispatching to s3d under `SIA_DRIVER=sdk`.
 - `test/sia-packer-test.js` covers threshold and age flushes, missing files,
-  failed flushes, and `recoverOnBoot` leaving `packing` alone.
+  failed flushes (slots become `failed`), the lock, `note`/`start` scheduling,
+the hourly prune, and `recoverOnBoot` leaving `packing` alone.
 - Existing s3d tests are unchanged apart from the import path.
 - The fake does not prove behaviour against a real indexer. That is checked
   with `node scripts/sia-sdk-connect.js --check` (upload, download, hash

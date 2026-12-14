@@ -67,7 +67,8 @@ async function main() {
   let failed = false;
   if (FLUSH) {
     const result = await packer.flush({ force: true });
-    console.log(`\nflush: ${result.state}, ${result.published} published, ${result.failed} failed, ${result.orphaned} orphaned`);
+    if (result.state === 'busy') console.log('\nflush: busy, another flush holds the lock (.sia-pack.lock)');
+    else console.log(`\nflush: ${result.state}, ${result.published} published, ${result.failed} failed, ${result.orphaned} orphaned`);
     failed = result.state === 'failed';
   }
 

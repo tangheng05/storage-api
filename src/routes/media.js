@@ -189,8 +189,6 @@ router.post('/:kind/:file/visibility', requireUploadKey, async (req, res) => {
 // Never throws: the local rename enforces the paywall, so an s3d hiccup is
 // recorded as 'failed' and the caller can retry the endpoint.
 async function reconcileSia({ id, kind, file, target }) {
-  if (!sia.enabled()) return {};
-
   let job = null;
   try {
     job = await jobs.get(id);
@@ -198,6 +196,8 @@ async function reconcileSia({ id, kind, file, target }) {
     // Unreadable; treat as never published.
   }
   if (!job || !sia.isSia(job.storage_backend) || !job.sia_key) return {};
+  // Moves an existing object, so what matters is its own driver, not SIA_DRIVER.
+  if (!sia.readable(job.storage_backend)) return {};
 
   const toKey = sia.buildKey({ kind, file, visibility: target });
   if (job.sia_key === toKey && job.mirror_state === 'published') return {};
@@ -594,4 +594,5 @@ router.get('/:kind/:file', async (req, res) => {
   });
 });
 
+router.reconcileSia = reconcileSia;
 module.exports = router;

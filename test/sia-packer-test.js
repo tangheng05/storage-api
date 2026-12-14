@@ -38,6 +38,10 @@ function fakeSdk() {
     objects,
     direct: 0,
     packs: [],
+    pruned: 0,
+    async pruneSlabs() {
+      fake.pruned += 1;
+    },
     failFinalize: false,
     onFinalize: null,
     async uploadPath(obj, filePath) {
@@ -131,7 +135,10 @@ async function main() {
 
   const small = await makeDoc(300);
   check('a small file is marked packing', small.patch.mirror_state === 'packing'
-    && small.patch.sia_key === null && small.patch.storage_backend === 'sia_sdk');
+    && !small.patch.sia_key && !('storage_backend' in small.patch));
+  packer.note(10 ** 9);
+  packer.schedule();
+  check('note and schedule do nothing before start', pushed.length === 0);
   check('packing records when it was queued', Date.now() - Date.parse(small.patch.packing_since) < 5000);
   check('nothing is uploaded for a small file', fake.direct === 0 && fake.objects.size === 0);
 
@@ -182,31 +189,71 @@ async function main() {
   result = await packer.flush({ force: true });
   fake.failFinalize = false;
   const stuckJob = await slot(stuck.id);
-  check('a failed packed upload keeps the slot packing with the error', result.state === 'failed'
-    && stuckJob.mirror_state === 'packing' && /unreachable/.test(stuckJob.mirror_error)
-    && fake.objects.size === before && fake.lastUpload.cancelled);
+  check('a failed packed upload marks the slot failed with the error', result.state === 'failed'
+    && stuckJob.mirror_state === 'failed' && /unreachable/.test(stuckJob.mirror_error)
+    && stuckJob.packing_since === null && fake.objects.size === before && fake.lastUpload.cancelled);
+  await makeDoc(100);
+  check('a failed slot does not make the next flush due', (await packer.flush()).state === 'waiting');
+  await mirror.retry(stuck.id);
+  check('the retry sweep re-queues it as packing with a fresh since', (await slot(stuck.id)).mirror_state === 'packing'
+    && Date.now() - Date.parse((await slot(stuck.id)).packing_since) < 5000);
   result = await packer.flush({ force: true });
-  check('the next flush picks it up', result.published === 1
+  check('the next flush picks it up', result.published === 2
     && (await slot(stuck.id)).mirror_state === 'published');
 
+  // Locking: a flush already in progress, and a lock left by a dead process.
+  const lockPath = path.join(dir, '.sia-pack.lock');
+  await makeDoc(100);
+  let inner = null;
+  fake.onFinalize = async () => { inner = await packer.flush({ force: true }); };
+  result = await packer.flush({ force: true });
+  fake.onFinalize = null;
+  check('a concurrent flush returns busy', inner.state === 'busy' && result.published === 1
+    && !fs.existsSync(lockPath));
+  await makeDoc(100);
+  fs.writeFileSync(lockPath, '99999999');
+  result = await packer.flush({ force: true });
+  check('a stale lock is taken over and released', result.published === 1 && !fs.existsSync(lockPath));
+  fs.writeFileSync(lockPath, String(process.pid));
+  check('a live lock holder blocks the flush', (await packer.flush({ force: true })).state === 'busy'
+    && fs.existsSync(lockPath));
+  fs.rmSync(lockPath);
+
+  const sizeBefore = fake.objects.size;
   const doomed = await makeDoc(100);
   const keeper = await makeDoc(100);
   fake.onFinalize = async () => { await jobs.remove(doomed.id); };
   result = await packer.flush({ force: true });
   fake.onFinalize = null;
   check('a job deleted mid-flight has its object removed', result.published === 1
-    && fake.objects.size === before + 2 && !(await jobs.get(doomed.id))
+    && fake.objects.size === sizeBefore + 1 && !(await jobs.get(doomed.id))
     && (await slot(keeper.id)).mirror_state === 'published');
 
   await makeDoc(100);
   const queued = pushed.length;
   mirror.recoverOnBoot();
   check('recoverOnBoot ignores packing slots', pushed.length === queued);
-  check('many publishes queue one flush on the publish lane', pushed.length === 1
+
+  packer.start();
+  check('start queues the boot flush on the publish lane', pushed.length === 1
     && pushed[0][1] === queue.PUBLISH_LANE);
   await pushed[0][0]();
+  await makeDoc(100);
+  check('a small upload under the threshold queues nothing', pushed.length === 1);
+  packer.note(2000);
+  packer.note(2000);
+  check('note queues one flush once the threshold is passed', pushed.length === 2);
+  await pushed[1][0]();
+  packer.note(10);
+  check('flush resets the running total', pushed.length === 2);
   packer.schedule();
-  check('schedule queues again once the flush has run', pushed.length === 2);
+  check('schedule queues again once the flush has run', pushed.length === 3);
+
+  await packer.tick();
+  check('the hourly tick prunes slabs', fake.pruned === 1);
+  fake.pruneSlabs = async () => { throw new Error('indexer down'); };
+  await packer.tick();
+  check('a failing prune never throws', true);
 
   const listed = await sdk.listObjects();
   check('listObjects returns names from the change feed', listed.length === fake.objects.size

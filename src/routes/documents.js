@@ -114,7 +114,7 @@ const localDocument = async (req) => {
   const filePath = pathFor(req.docId);
   if (await exists(filePath)) return filePath;
   const key = req.docJob[mirror.SLOTS.main.key];
-  const backend = req.docJob[mirror.SLOTS.main.backend];
+  const backend = mirror.slotBackend(req.docJob, 'main');
   if (!key || !sia.readable(backend)) return null;
   await sia.getToFile(backend, { ref: key, filePath });
   const restored = crypto.createHash('sha256').update(await fsp.readFile(filePath)).digest('hex');

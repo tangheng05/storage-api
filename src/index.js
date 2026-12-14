@@ -48,7 +48,6 @@ setInterval(() => {
   try {
     processor.sweepHeld();
     mirror.recoverOnBoot();
-    if (sia.readable('sia_sdk')) packer.schedule();
   } catch (err) {
     logger.error({ err: err.message }, 'hourly retry sweep failed');
   }
@@ -67,7 +66,7 @@ app.listen(config.PORT, () => {
     try {
       mirror.recoverOnBoot();
       forever.recoverOnBoot();
-      if (sia.readable('sia_sdk')) packer.schedule();
+      packer.start();
     } catch (err) {
       logger.error({ err: err.message }, 'storage recovery sweep failed');
     }

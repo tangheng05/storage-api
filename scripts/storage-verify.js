@@ -21,7 +21,7 @@ const FIX = process.argv.includes('--fix');
 
 
 async function main() {
-  if (!sia.enabled() && !s5.enabled()) {
+  if (!sia.anyReadable() && !s5.enabled()) {
     console.error('No storage backend configured (SIA_ENABLED / S5_ENABLED). Nothing to verify.');
     process.exit(2);
   }
@@ -53,7 +53,7 @@ async function main() {
     try {
       remote = job.s5_cid
         ? await s5.stat(job.s5_cid)
-        : await sia.head(job.storage_backend, job.sia_key);
+        : await sia.head(mirror.slotBackend(job, 'main'), job.sia_key);
     } catch (err) {
       problems.push({ id: job.id, key: ref, issue: `head failed: ${err.message}` });
       continue;
@@ -77,7 +77,7 @@ async function main() {
         // eslint-disable-next-line no-await-in-loop
         const t = job.s5_thumb_cid
           ? await s5.stat(job.s5_thumb_cid)
-          : await sia.head(job.storage_backend, job.sia_thumb_key);
+          : await sia.head(mirror.slotBackend(job, 'thumb'), job.sia_thumb_key);
         if (!t) problems.push({ id: job.id, key: thumbRef, issue: 'thumbnail missing on backend' });
         else ok += 1;
       } catch (err) {
@@ -88,7 +88,11 @@ async function main() {
 
   console.log(`checked ${tracked.length} tracked object(s): ${ok} ok, ${problems.length} problem(s)`);
   const deferredJobs = untracked.filter((job) => job.mirror_state === 'deferred');
-  const gaps = untracked.length - deferredJobs.length;
+  const packingJobs = untracked.filter((job) => job.mirror_state === 'packing');
+  const gaps = untracked.length - deferredJobs.length - packingJobs.length;
+  if (packingJobs.length) {
+    console.log(`${packingJobs.length} job(s) packing, waiting for a shared upload — not a gap`);
+  }
   if (deferredJobs.length) {
     console.log(`${deferredJobs.length} job(s) awaiting /promote — not a gap, leave them alone`);
   }
