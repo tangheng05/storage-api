@@ -2,12 +2,12 @@ const fs = require('fs');
 const fsp = require('fs/promises');
 const path = require('path');
 
-const config = require('../config');
-const logger = require('./logger');
+const config = require('../../config');
+const logger = require('../logger')
+const { buildKey } = require('./key');
 
 // Sia s3d via the ordinary S3 SDK -- @siafoundation/indexd-js ships API
-// bindings only, no upload/download. Keys mirror the on-disk layout:
-// <visibility>/<kind>/<ULID>.<ext>, keeping public/ and private/ apart so a
+// bindings only, no upload/download. Keys keep public/ and private/ apart so a
 // future public gateway can be scoped to public/ alone.
 
 let client = null;
@@ -64,10 +64,6 @@ function getClient() {
   return client;
 }
 
-function buildKey({ kind, file, visibility = 'public' }) {
-  return `${visibility}/${kind}/${file}`;
-}
-
 const CONTENT_TYPES = {
   '.webp': 'image/webp',
   '.png': 'image/png',
@@ -85,7 +81,7 @@ function contentTypeFor(file) {
 
 // lib-storage's Upload rather than PutObject, so a 2GB video becomes a
 // multipart upload instead of one request s3d would reject.
-async function putFile({ key, filePath }) {
+async function put({ name, filePath }) {
   if (!enabled()) throw new Error('sia_not_configured');
   const { size } = await fsp.stat(filePath);
 
@@ -95,23 +91,23 @@ async function putFile({ key, filePath }) {
     client: s3,
     params: {
       Bucket: config.SIA_S3_BUCKET,
-      Key: key,
+      Key: name,
       Body: fs.createReadStream(filePath),
-      ContentType: contentTypeFor(key),
+      ContentType: contentTypeFor(name),
       ContentLength: size,
     },
   });
 
   await upload.done();
-  return { key, bytes: size };
+  return { ref: name, bytes: size };
 }
 
 // null when absent -- proves the backup is present, not merely recorded.
-async function headObject(key) {
+async function head(ref) {
   if (!enabled()) throw new Error('sia_not_configured');
   try {
     const out = await getClient().send(
-      new commands.HeadObjectCommand({ Bucket: config.SIA_S3_BUCKET, Key: key }),
+      new commands.HeadObjectCommand({ Bucket: config.SIA_S3_BUCKET, Key: ref }),
     );
     return { bytes: out.ContentLength };
   } catch (err) {
@@ -120,10 +116,10 @@ async function headObject(key) {
   }
 }
 
-async function getToFile({ key, filePath }) {
+async function getToFile({ ref, filePath }) {
   if (!enabled()) throw new Error('sia_not_configured');
   const out = await getClient().send(
-    new commands.GetObjectCommand({ Bucket: config.SIA_S3_BUCKET, Key: key }),
+    new commands.GetObjectCommand({ Bucket: config.SIA_S3_BUCKET, Key: ref }),
   );
 
   await fsp.mkdir(path.dirname(filePath), { recursive: true });
@@ -138,47 +134,47 @@ async function getToFile({ key, filePath }) {
   await fsp.rename(tmpPath, filePath);
 
   const { size } = await fsp.stat(filePath);
-  return { key, bytes: size };
+  return { bytes: size };
 }
 
-async function deleteObject(key) {
+async function remove(ref) {
   if (!enabled()) throw new Error('sia_not_configured');
   await getClient().send(
-    new commands.DeleteObjectCommand({ Bucket: config.SIA_S3_BUCKET, Key: key }),
+    new commands.DeleteObjectCommand({ Bucket: config.SIA_S3_BUCKET, Key: ref }),
   );
 }
 
 // S3 has no rename, so this is a copy then a delete. A failed delete keeps the
 // new key and logs: a duplicate costs disk, whereas failing after a successful
 // copy would leave the caller thinking nothing moved.
-async function moveObject({ fromKey, toKey }) {
+async function setVisibility({ ref, kind, file, visibility }) {
   if (!enabled()) throw new Error('sia_not_configured');
-  if (fromKey === toKey) return { key: toKey };
+  const toKey = buildKey({ kind, file, visibility });
+  if (ref === toKey) return { ref: toKey };
 
   await getClient().send(
     new commands.CopyObjectCommand({
       Bucket: config.SIA_S3_BUCKET,
-      CopySource: `/${config.SIA_S3_BUCKET}/${fromKey}`,
+      CopySource: `/${config.SIA_S3_BUCKET}/${ref}`,
       Key: toKey,
     }),
   );
 
   try {
-    await deleteObject(fromKey);
+    await remove(ref);
   } catch (err) {
-    logger.warn({ fromKey, toKey, err: err.message }, 'sia move copied but old key remains');
+    logger.warn({ fromKey: ref, toKey, err: err.message }, 'sia move copied but old key remains');
   }
 
-  return { key: toKey };
+  return { ref: toKey };
 }
 
 module.exports = {
   buildClient,
   enabled,
-  buildKey,
-  putFile,
-  headObject,
+  put,
+  head,
   getToFile,
-  deleteObject,
-  moveObject,
+  remove,
+  setVisibility,
 };

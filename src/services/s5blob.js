@@ -1,5 +1,5 @@
 const config = require('../config');
-const { buildClient } = require('./sia');
+const { buildClient } = require('./sia/s3d');
 
 // Reads S5's blobs back out of s3d. s3d authenticates on the Authorization
 // header alone, so S5's presigned query-signed reads land as anonymous and

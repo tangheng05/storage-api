@@ -53,7 +53,7 @@ async function main() {
     try {
       remote = job.s5_cid
         ? await s5.stat(job.s5_cid)
-        : await sia.headObject(job.sia_key);
+        : await sia.head(job.storage_backend, job.sia_key);
     } catch (err) {
       problems.push({ id: job.id, key: ref, issue: `head failed: ${err.message}` });
       continue;
@@ -77,7 +77,7 @@ async function main() {
         // eslint-disable-next-line no-await-in-loop
         const t = job.s5_thumb_cid
           ? await s5.stat(job.s5_thumb_cid)
-          : await sia.headObject(job.sia_thumb_key);
+          : await sia.head(job.storage_backend, job.sia_thumb_key);
         if (!t) problems.push({ id: job.id, key: thumbRef, issue: 'thumbnail missing on backend' });
         else ok += 1;
       } catch (err) {

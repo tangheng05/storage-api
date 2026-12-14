@@ -38,12 +38,12 @@ function backendFor({ mediaType, visibility = 'public' }) {
   if (mediaType === 'file') return null;
   // Before the visibility branch so no flag combination sends text to S5,
   // which can never erase anything.
-  if (mediaType === 'document') return sia.enabled() ? 's3d' : null;
+  if (mediaType === 'document') return sia.writeBackend();
   if (visibility === 'private') {
-    return sia.enabled() && config.SIA_MIRROR_TYPES.includes(mediaType) ? 's3d' : null;
+    return config.SIA_MIRROR_TYPES.includes(mediaType) ? sia.writeBackend() : null;
   }
   if (s5.enabled() && config.S5_TYPES.includes(mediaType)) return 's5';
-  if (sia.enabled() && config.SIA_MIRROR_TYPES.includes(mediaType)) return 's3d';
+  if (config.SIA_MIRROR_TYPES.includes(mediaType)) return sia.writeBackend();
   return null;
 }
 
@@ -106,6 +106,8 @@ async function publish({
     };
   }
 
+  const name = backend === 's5' ? null : sia.buildKey({ kind, file, visibility });
+
   try {
     if (backend === 's5') {
       const { cid, bytes } = await s5.putFile({ filePath });
@@ -121,14 +123,13 @@ async function publish({
       };
     }
 
-    const key = sia.buildKey({ kind, file, visibility });
-    const { bytes } = await sia.putFile({ key, filePath });
-    logger.info({ id, key, bytes, slot }, 'published to s3d');
+    const { ref, bytes } = await sia.put(backend, { name, filePath });
+    logger.info({ id, key: ref, bytes, slot }, `published to ${backend}`);
     return {
-      url: publicUrl('s3d', kind, file),
+      url: publicUrl(backend, kind, file),
       patch: {
-        [fields.backend]: 's3d',
-        [fields.key]: key,
+        [fields.backend]: backend,
+        [fields.key]: ref,
         [fields.state]: 'published',
         [fields.error]: null,
       },
@@ -140,7 +141,7 @@ async function publish({
       patch: {
         [fields.backend]: backend,
         // Recorded even on failure so the retry knows where it was headed.
-        ...(backend === 's3d' ? { [fields.key]: sia.buildKey({ kind, file, visibility }) } : {}),
+        ...(backend === 's3d' ? { [fields.key]: name } : {}),
         [fields.state]: 'failed',
         [fields.error]: err.message,
       },
@@ -343,17 +344,18 @@ async function purge(job) {
       }
     }
 
-    if (key && sia.enabled()) {
+    const backend = sia.backendOf(job.storage_backend);
+    if (key && sia.readable(backend)) {
       try {
         // eslint-disable-next-line no-await-in-loop
-        await sia.deleteObject(key);
-        done.push('s3d:deleted');
-        logger.info({ id: job.id, key, slot }, 'deleted from s3d');
+        await sia.remove(backend, key);
+        done.push(`${backend}:deleted`);
+        logger.info({ id: job.id, key, slot }, `deleted from ${backend}`);
       } catch (err) {
-        done.push('s3d:failed');
+        done.push(`${backend}:failed`);
         logger.error(
           { id: job.id, key, slot, err: err.message },
-          'S3D OBJECT NOT DELETED, remove it manually',
+          `${backend.toUpperCase()} OBJECT NOT DELETED, remove it manually`,
         );
       }
     }

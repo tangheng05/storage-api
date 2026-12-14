@@ -54,7 +54,7 @@ const app = require('../src/app');
 
 const pushed = [];
 s5.putFile = async (args) => { pushed.push(['s5', args]); return { cid: 'zX', bytes: 1 }; };
-sia.putFile = async (args) => { pushed.push(['sia', args]); return { bytes: 1 }; };
+sia.put = async (backend, args) => { pushed.push(['sia', args]); return { ref: args.name, bytes: 1 }; };
 
 let passed = 0;
 const check = (name, cond) => {

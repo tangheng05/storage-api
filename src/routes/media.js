@@ -197,18 +197,20 @@ async function reconcileSia({ id, kind, file, target }) {
   } catch {
     // Unreadable; treat as never published.
   }
-  if (!job || job.storage_backend !== 's3d' || !job.sia_key) return {};
+  if (!job || !sia.isSia(job.storage_backend) || !job.sia_key) return {};
 
   const toKey = sia.buildKey({ kind, file, visibility: target });
   if (job.sia_key === toKey && job.mirror_state === 'published') return {};
 
   try {
-    await sia.moveObject({ fromKey: job.sia_key, toKey });
-    return { sia_key: toKey, mirror_state: 'published', mirror_error: null };
+    const { ref } = await sia.setVisibility(job.storage_backend, {
+      ref: job.sia_key, kind, file, visibility: target,
+    });
+    return { sia_key: ref, mirror_state: 'published', mirror_error: null };
   } catch (err) {
     logger.warn(
       { id, fromKey: job.sia_key, toKey, err: err.message },
-      's3d visibility move failed, object left on old prefix',
+      `${job.storage_backend} visibility move failed, object left on old prefix`,
     );
     return { mirror_state: 'failed', mirror_error: err.message };
   }

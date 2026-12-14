@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /*
-| Sia integration test: node test/sia-test.js (no framework, just run it).
-| Drives src/services/sia.js and src/services/mirror.js against an in-process
+| Sia integration test: node test/s3d-test.js (no framework, just run it).
+| Drives src/services/sia/s3d.js and src/services/mirror.js against an in-process
 | S3-compatible stub. Proves our side of the contract -- key naming, multipart,
 | round trips, visibility moves, purge, outage fallback -- NOT that Sia's own
 | s3d gateway behaves this way; only real credentials can prove that.
@@ -131,11 +131,11 @@ async function main() {
   check('key is namespaced under public/', pub.patch.sia_key === `public/images/${ID}.webp`);
   check('state is published', pub.patch.mirror_state === 'published');
 
-  const head = await sia.headObject(pub.patch.sia_key);
+  const head = await sia.head('s3d', pub.patch.sia_key);
   check('remote size matches local', head.bytes === smallBytes.length);
 
   const back = path.join(dir, 'restored.webp');
-  await sia.getToFile({ key: pub.patch.sia_key, filePath: back });
+  await sia.getToFile('s3d', { ref: pub.patch.sia_key, filePath: back });
   check('round trip is byte-identical', md5(fs.readFileSync(back)) === md5(smallBytes));
 
   // Large file: forces the multipart path every video will take.
@@ -143,33 +143,37 @@ async function main() {
   const bigPath = path.join(dir, `${ID}.mp4`);
   const bigBytes = crypto.randomBytes(12 * 1024 * 1024);
   fs.writeFileSync(bigPath, bigBytes);
-  await sia.putFile({ key: bigKey, filePath: bigPath });
+  await sia.put('s3d', { name: bigKey, filePath: bigPath });
   const bigBack = path.join(dir, 'back.mp4');
-  await sia.getToFile({ key: bigKey, filePath: bigBack });
+  await sia.getToFile('s3d', { ref: bigKey, filePath: bigBack });
   check('multipart upload round trips intact', md5(fs.readFileSync(bigBack)) === md5(bigBytes));
 
   const privKey = sia.buildKey({ kind: 'images', file: `${ID}.webp`, visibility: 'private' });
-  await sia.moveObject({ fromKey: pub.patch.sia_key, toKey: privKey });
-  check('object moved to private/', (await sia.headObject(privKey)) !== null);
-  check('public/ copy is gone after the move', (await sia.headObject(pub.patch.sia_key)) === null);
+  await sia.setVisibility('s3d', {
+    ref: pub.patch.sia_key, kind: 'images', file: `${ID}.webp`, visibility: 'private',
+  });
+  check('object moved to private/', (await sia.head('s3d', privKey)) !== null);
+  check('public/ copy is gone after the move', (await sia.head('s3d', pub.patch.sia_key)) === null);
 
   // A failed copy has to surface, or a premium file silently stays public.
   failCopy = true;
   let threw = false;
   try {
-    await sia.moveObject({ fromKey: privKey, toKey: pub.patch.sia_key });
+    await sia.setVisibility('s3d', {
+      ref: privKey, kind: 'images', file: `${ID}.webp`, visibility: 'public',
+    });
   } catch {
     threw = true;
   }
   failCopy = false;
   check('a failed move throws so the caller can record it', threw);
-  check('object stays put when the move failed', (await sia.headObject(privKey)) !== null);
+  check('object stays put when the move failed', (await sia.head('s3d', privKey)) !== null);
 
-  await sia.deleteObject(privKey);
-  check('deleteObject removes it', (await sia.headObject(privKey)) === null);
+  await sia.remove('s3d', privKey);
+  check('deleteObject removes it', (await sia.head('s3d', privKey)) === null);
 
   // An outage must degrade to local delivery, never fail the upload.
-  ['../src/config', '../src/services/sia', '../src/services/mirror'].forEach((m) => {
+  ['../src/config', '../src/services/sia/s3d', '../src/services/sia', '../src/services/mirror'].forEach((m) => {
     delete require.cache[require.resolve(m)];
   });
   process.env.SIA_S3_ENDPOINT = 'http://127.0.0.1:9';

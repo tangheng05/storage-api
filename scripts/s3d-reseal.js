@@ -18,7 +18,7 @@ const jobs = require('../src/services/jobs');
 const mirror = require('../src/services/mirror');
 const s5 = require('../src/services/s5');
 const s5blob = require('../src/services/s5blob');
-const sia = require('../src/services/sia');
+const sia = require('../src/services/sia/s3d');
 const { outboardOf } = require('../src/services/bao');
 
 const args = process.argv.slice(2);
@@ -63,7 +63,7 @@ async function reseal(key, sources) {
   if (doc) {
     const filePath = path.join(config.DOCUMENTS_DIR, doc[1]);
     if (!fs.existsSync(filePath)) return 'no_local';
-    if (APPLY) await sia.putFile({ key, filePath });
+    if (APPLY) await sia.put({ name: key, filePath });
     return 'resealed';
   }
 

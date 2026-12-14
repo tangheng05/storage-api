@@ -39,7 +39,7 @@ async function restoreOne(job) {
   // detected rather than silently overwriting a good file.
   const { bytes } = job.s5_cid
     ? await s5.getToFile({ cid: job.s5_cid, filePath })
-    : await sia.getToFile({ key: job.sia_key, filePath });
+    : await sia.getToFile(job.storage_backend, { ref: job.sia_key, filePath });
   console.log(`  ${job.id}  restored ${bytes} bytes -> ${filePath}`);
 
   // Thumbnail is a separate object; skip it and the video comes back posterless.
@@ -47,7 +47,7 @@ async function restoreOne(job) {
     const thumbPath = path.join(config.THUMBS_DIR, `${job.id}.jpg`);
     try {
       if (job.s5_thumb_cid) await s5.getToFile({ cid: job.s5_thumb_cid, filePath: thumbPath });
-      else await sia.getToFile({ key: job.sia_thumb_key, filePath: thumbPath });
+      else await sia.getToFile(job.storage_backend, { ref: job.sia_thumb_key, filePath: thumbPath });
       console.log(`  ${job.id}  restored thumbnail -> ${thumbPath}`);
     } catch (err) {
       console.log(`  ${job.id}  thumbnail restore FAILED: ${err.message}`);
