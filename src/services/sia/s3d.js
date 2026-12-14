@@ -5,6 +5,7 @@ const path = require('path');
 const config = require('../../config');
 const logger = require('../logger')
 const { buildKey } = require('./key');
+const { contentTypeFor } = require('./content-type');
 
 // Sia s3d via the ordinary S3 SDK -- @siafoundation/indexd-js ships API
 // bindings only, no upload/download. Keys keep public/ and private/ apart so a
@@ -62,21 +63,6 @@ function getClient() {
     secretAccessKey: config.SIA_S3_SECRET_KEY,
   });
   return client;
-}
-
-const CONTENT_TYPES = {
-  '.webp': 'image/webp',
-  '.png': 'image/png',
-  '.jpeg': 'image/jpeg',
-  '.mp4': 'video/mp4',
-  '.webm': 'video/webm',
-  '.m4a': 'audio/mp4',
-  '.jpg': 'image/jpeg',
-  '.json': 'application/json; charset=utf-8',
-};
-
-function contentTypeFor(file) {
-  return CONTENT_TYPES[path.extname(file).toLowerCase()] || 'application/octet-stream';
 }
 
 // lib-storage's Upload rather than PutObject, so a 2GB video becomes a

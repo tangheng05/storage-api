@@ -30,17 +30,6 @@ function formatBytes(value) {
   return `${(bytes / MiB).toFixed(2)} MiB`;
 }
 
-function appMetadata(config) {
-  const id = Buffer.from(config.SIA_SDK_APP_ID, 'hex');
-  if (id.length !== 32) fail('SIA_SDK_APP_ID must be 64 hex characters (32 bytes).');
-  return {
-    id,
-    name: config.SIA_SDK_APP_NAME,
-    description: config.SIA_SDK_APP_DESCRIPTION,
-    serviceUrl: config.SIA_SDK_SERVICE_URL,
-  };
-}
-
 async function loadSdk() {
   const sia = require('@siafoundation/sia-storage');
   await sia.initSia();
@@ -50,8 +39,9 @@ async function loadSdk() {
 async function connect() {
   // Required lazily so --help works without the service's required env vars.
   const config = require('../src/config');
+  const { appMetadata } = require('../src/services/sia/sdk');
   const sia = await loadSdk();
-  const builder = new sia.Builder(config.SIA_SDK_INDEXER_URL, appMetadata(config));
+  const builder = new sia.Builder(config.SIA_SDK_INDEXER_URL, appMetadata());
 
   await builder.requestConnection();
   console.log(`Open this URL and approve:\n\n  ${builder.responseUrl()}\n`);
@@ -84,10 +74,11 @@ async function connect() {
 
 async function check() {
   const config = require('../src/config');
+  const { appMetadata } = require('../src/services/sia/sdk');
   if (!config.SIA_SDK_APP_KEY) fail('SIA_SDK_APP_KEY is not set. Run this script without flags first.');
 
   const sia = await loadSdk();
-  const builder = new sia.Builder(config.SIA_SDK_INDEXER_URL, appMetadata(config));
+  const builder = new sia.Builder(config.SIA_SDK_INDEXER_URL, appMetadata());
   const sdk = await builder.connected(new sia.AppKey(Buffer.from(config.SIA_SDK_APP_KEY, 'hex')));
   if (!sdk) fail('app key not registered with this indexer for this app id');
 

@@ -13,6 +13,7 @@
 | several rows.
 */
 const jobs = require('../src/services/jobs');
+const sia = require('../src/services/sia');
 
 const CSV = process.argv.includes('--csv');
 const COLUMNS = ['id', 'type', 'url', 'cid', 'thumbnail_cid', 'created_at'];
@@ -52,7 +53,7 @@ function main() {
   const withheld = held.length - rows.length;
   const waiting = ready.filter((job) => job.visibility !== 'private'
     && !job.s5_cid
-    && job.storage_backend !== 's3d'
+    && !sia.isSia(job.storage_backend)
     && NOT_YET.includes(job.mirror_state)).length;
 
   console.error(`${rows.length} row(s) with a CID`);

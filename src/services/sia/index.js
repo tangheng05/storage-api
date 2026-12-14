@@ -5,6 +5,7 @@ const { buildKey } = require('./key');
 // exposes enabled, put, head, getToFile, remove and setVisibility.
 const BACKENDS = {
   s3d: require('./s3d'),
+  sia_sdk: require('./sdk'),
 };
 
 const DRIVER_BACKENDS = { s3d: 's3d', sdk: 'sia_sdk' };
