@@ -66,9 +66,13 @@ app.listen(config.PORT, () => {
     try {
       mirror.recoverOnBoot();
       forever.recoverOnBoot();
-      packer.start();
     } catch (err) {
       logger.error({ err: err.message }, 'storage recovery sweep failed');
+    }
+    try {
+      packer.start();
+    } catch (err) {
+      logger.error({ err: err.message }, 'packer start failed');
     }
     arweave.verify();
   });

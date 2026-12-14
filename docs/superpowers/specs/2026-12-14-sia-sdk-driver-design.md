@@ -67,8 +67,9 @@ No schema change; jobs are JSON files.
 - `storage_backend` gains `'sia_sdk'`.
 - `sia_key` and `sia_thumb_key` hold the object id for those jobs.
 - Each slot has its own backend (`storage_backend`, `thumb_backend`); reads and
-  deletes use `mirror.slotBackend`, which falls back to `storage_backend` for
-  thumbnails written before `thumb_backend` existed.
+  deletes use `mirror.slotBackend`, which treats a thumbnail without
+  `thumb_backend` as s3d (before the SDK driver it could only be s3d's), never
+  as `storage_backend`.
 - A failed publish leaves an existing slot's backend and key alone; a
   successful re-publish deletes the object it replaced.
 - A slot state `packing` (with `packing_since` / `thumb_packing_since`) means
@@ -80,6 +81,9 @@ as JSON so objects on Sia can be matched back to jobs.
 
 ## Packing
 
+Documents go through packing too: new documents and small files have only the
+local copy until the packer flushes, as with s3d's daily flush.
+
 Files of at least `SIA_SDK_PACK_MIN_BYTES` (default 40 MiB, one slab) upload
 directly. Smaller files get state `packing` and wait. The packer uploads them
 together when the waiting bytes reach the threshold, or the oldest has waited
@@ -88,11 +92,14 @@ publish lane and takes an exclusive lock file (`.sia-pack.lock` beside
 `JOBS_DIR`), so the server and the status script cannot flush at once. Only the
 server schedules flushes (`packer.start()`): on boot, hourly, and when
 `packer.note(bytes)` has seen `SIA_SDK_PACK_MIN_BYTES` queued since the last
-flush. The hourly tick also calls `pruneSlabs`, which is what reclaims the space
-of deleted objects (the indexer applies its own cutoff).
+flush. The hourly tick queues a flush that, still holding the lock, calls
+`pruneSlabs(before)` with `before` 24 hours ago, which reclaims the space of
+deleted objects without touching in-flight or very recent uploads. A lock is
+taken over if it holds our own pid or is over 6 hours old.
 
-Each object is pinned and its job patched to `published` immediately, so a
-crash loses at most the unpatched tail. Objects pinned but unrecorded can be
+Each object is pinned and its job patched to `published` before the next is
+pinned (`putPacked`'s `onPinned`); a failed or null patch withdraws the object.
+A crash loses at most the object in flight. Objects pinned but unrecorded can be
 found with `scripts/sia-sdk-status.js --orphans` (live objects whose id no job
 references). A job deleted during an upload has its object removed. A missing
 local file marks the slot `orphaned`; a slot that fails in a flush becomes

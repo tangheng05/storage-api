@@ -46,8 +46,9 @@ function fakeSdk() {
     objects,
     uploads: 0,
     pruned: 0,
-    async pruneSlabs() {
+    async pruneSlabs(before) {
       fake.pruned += 1;
+      fake.pruneBefore = before;
     },
     guard() {
       if (fake.down) throw new Error('app error: indexer unreachable');
@@ -193,8 +194,14 @@ async function main() {
   const mixed = { id: ID, storage_backend: 'sia_sdk', sia_key: 'main-key', sia_thumb_key: 'public/thumbnails/x.jpg', thumb_backend: 's3d' };
   check('slotBackend reads each slot\'s own backend', mirror.slotBackend(mixed, 'main') === 'sia_sdk'
     && mirror.slotBackend(mixed, 'thumb') === 's3d');
-  check('a legacy thumb follows the main slot', mirror.slotBackend({ storage_backend: 'sia_sdk' }, 'thumb') === 'sia_sdk'
+  check('a legacy thumb is always s3d', mirror.slotBackend({ storage_backend: 'sia_sdk' }, 'thumb') === 's3d'
+    && mirror.slotBackend({ thumb_backend: 'sia_sdk' }, 'thumb') === 'sia_sdk'
     && mirror.slotBackend({}, 'main') === 's3d');
+  const legacy = { id: ID, storage_backend: 'sia_sdk', sia_key: 'gone', sia_thumb_key: 'public/thumbnails/legacy.jpg' };
+  s3dCalls.length = 0;
+  const legacyPurge = await mirror.purge(legacy);
+  check('a legacy thumb under an sdk main is purged on s3d', legacyPurge.thumb === 's3d:deleted'
+    && s3dCalls.some((c) => c[0] === 'remove' && c[1] === 'public/thumbnails/legacy.jpg'));
   const mainObj = await sia.put('sia_sdk', { name: 'n', filePath: doc });
   const purged = await mirror.purge({ ...mixed, sia_key: mainObj.ref });
   check('purge deletes the thumb on its own backend', purged.thumb === 's3d:deleted' && purged.main === 'sia_sdk:deleted'
@@ -256,8 +263,18 @@ async function main() {
     && mirror.publicUrl('s3d', 'images', 'a.webp') === 'https://s3d.example/images/a.webp');
   config.SIA_SDK_APP_KEY = process.env.SIA_SDK_APP_KEY;
 
-  await sdk.prune();
-  check('sdk.prune calls pruneSlabs', fake.pruned === 1);
+  const sdkJob = '01J0000000000000000000000D';
+  await jobsSvc.create(sdkJob, {
+    state: 'ready', media_type: 'image', visibility: 'public', url: `http://x/images/${sdkJob}.webp`,
+    storage_backend: 'sia_sdk', sia_key: 'abc', mirror_state: 'published',
+  });
+  const sdkMove = await media.reconcileSia({ id: sdkJob, kind: 'images', file: `${sdkJob}.webp`, target: 'private' });
+  check('reconcileSia ignores sdk objects', JSON.stringify(sdkMove) === '{}'
+    && (await jobsSvc.get(sdkJob)).mirror_state === 'published');
+
+  const cutoff = new Date(Date.now() - 1000);
+  await sdk.prune(cutoff);
+  check('sdk.prune passes the cutoff to pruneSlabs', fake.pruned === 1 && fake.pruneBefore === cutoff);
 
   process.env.SIA_SDK_APP_KEY = '';
   ['../src/config', '../src/services/sia/sdk', '../src/services/sia'].forEach((m) => {

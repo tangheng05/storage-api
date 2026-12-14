@@ -172,10 +172,10 @@ async function publish({
   }
 }
 
-// Legacy thumbs have no backend of their own and followed the main slot.
+// A thumb without thumb_backend predates the SDK driver, so it can only be on s3d.
 function slotBackend(job, slot) {
-  const fields = SLOTS[slot];
-  return sia.backendOf(job[fields.backend] || (slot === 'thumb' ? job.storage_backend : null));
+  if (slot === 'thumb') return job.thumb_backend ? sia.backendOf(job.thumb_backend) : 's3d';
+  return sia.backendOf(job[SLOTS[slot].backend]);
 }
 
 async function presentOnSdk(job, slot) {

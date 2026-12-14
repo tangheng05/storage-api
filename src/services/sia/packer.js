@@ -14,9 +14,12 @@ const sdk = require('./sdk');
 
 const BACKEND = 'sia_sdk';
 
+const PRUNE_MIN_AGE_MS = 24 * 60 * 60 * 1000;
+
 const LOCK_PATH = path.join(path.dirname(config.JOBS_DIR), '.sia-pack.lock');
 
 let scheduled = false;
+let pruneNext = false;
 let started = false;
 let queuedBytes = 0;
 
@@ -73,10 +76,18 @@ function alive(pid) {
   }
 }
 
+// A flush that outlives this is wedged, whatever its pid says.
+const LOCK_MAX_AGE_MS = 6 * 60 * 60 * 1000;
+
 // An empty lock may be one another process has opened but not yet written its pid to.
 async function justCreated() {
   const stat = await fsp.stat(LOCK_PATH).catch(() => null);
   return !!stat && Date.now() - stat.mtimeMs < 60 * 1000;
+}
+
+async function tooOld() {
+  const stat = await fsp.stat(LOCK_PATH).catch(() => null);
+  return !!stat && Date.now() - stat.mtimeMs > LOCK_MAX_AGE_MS;
 }
 
 // Exclusive across processes: the server and `sia-sdk-status.js --flush` must not pack the same slots twice.
@@ -95,7 +106,10 @@ async function acquireLock() {
       if (err.code !== 'EEXIST') throw err;
       // eslint-disable-next-line no-await-in-loop
       const pid = parseInt(await fsp.readFile(LOCK_PATH, 'utf8').catch(() => ''), 10);
-      if (pid ? alive(pid) : await justCreated()) return false;
+      // Flushes in one process are serialized, so our own pid is a leftover from before a restart.
+      // eslint-disable-next-line no-await-in-loop
+      const held = pid ? pid !== process.pid && alive(pid) && !(await tooOld()) : await justCreated();
+      if (held) return false;
       // eslint-disable-next-line no-await-in-loop
       await fsp.rm(LOCK_PATH, { force: true });
     }
@@ -104,82 +118,15 @@ async function acquireLock() {
 }
 
 // Never throws: it runs on the publish lane and from a script.
-async function flush({ force = false } = {}) {
+async function flush({ force = false, prune = false } = {}) {
   const outcome = { state: 'idle', published: 0, failed: 0, orphaned: 0 };
   let locked = false;
   try {
     locked = await acquireLock();
     if (!locked) return { ...outcome, state: 'busy' };
-    queuedBytes = 0;
-    const entries = await collect();
-    if (!entries.length) return outcome;
-    if (!force && !due(entries)) return { ...outcome, state: 'waiting' };
-
-    const present = [];
-    for (const entry of entries) {
-      if (entry.bytes !== null) {
-        present.push(entry);
-        continue;
-      }
-      const fields = mirror.SLOTS[entry.slot];
-      // eslint-disable-next-line no-await-in-loop
-      await jobs.patch(entry.id, {
-        [fields.state]: 'orphaned',
-        [fields.error]: 'local file missing, nothing to upload',
-        [fields.since]: null,
-      });
-      logger.warn({ id: entry.id, slot: entry.slot }, 'packing skipped, local file missing');
-      outcome.orphaned += 1;
-    }
-    if (!present.length) return { ...outcome, state: 'flushed' };
-
-    let results;
-    try {
-      results = await sdk.putPacked(present);
-    } catch (err) {
-      results = present.map(() => ({ error: err }));
-    }
-
-    for (let i = 0; i < present.length; i += 1) {
-      const { id, slot } = present[i];
-      const fields = mirror.SLOTS[slot];
-      const { ref, error } = results[i];
-      if (error) {
-        outcome.failed += 1;
-        logger.error({ id, slot, err: error.message }, 'packed upload failed, will retry');
-        // Out of the due set; the hourly retry sweep re-queues it with a fresh `since`.
-        // eslint-disable-next-line no-await-in-loop
-        await jobs.patch(id, {
-          [fields.state]: 'failed',
-          [fields.error]: error.message,
-          [fields.since]: null,
-        }).catch(() => {});
-        continue;
-      }
-      // eslint-disable-next-line no-await-in-loop
-      const patch = {
-        [fields.backend]: BACKEND,
-        [fields.key]: ref,
-        [fields.state]: 'published',
-        [fields.error]: null,
-        [fields.since]: null,
-      };
-      // eslint-disable-next-line no-await-in-loop
-      const patched = await jobs.patch(id, patch);
-      if (!patched) {
-        logger.warn({ id, slot }, 'job deleted during a packed upload, withdrawn');
-        // eslint-disable-next-line no-await-in-loop
-        await withdraw(ref);
-        continue;
-      }
-      // eslint-disable-next-line no-await-in-loop
-      await mirror.dropReplaced(present[i].job, slot, patch);
-      outcome.published += 1;
-    }
-    if (outcome.published) {
-      logger.info({ files: outcome.published, failed: outcome.failed }, 'packed upload finished');
-    }
-    return { ...outcome, state: outcome.failed && !outcome.published ? 'failed' : 'flushed' };
+    const result = await pack(outcome, force);
+    if (prune) await pruneSlabs();
+    return result;
   } catch (err) {
     logger.error({ err: err.message }, 'packer flush failed');
     return { ...outcome, state: 'failed' };
@@ -188,14 +135,109 @@ async function flush({ force = false } = {}) {
   }
 }
 
+// Under the flush lock, so no upload is in flight; the cutoff also spares slabs from very recent ones.
+async function pruneSlabs() {
+  try {
+    await sdk.prune(new Date(Date.now() - PRUNE_MIN_AGE_MS));
+  } catch (err) {
+    logger.error({ err: err.message }, 'sia slab prune failed');
+  }
+}
+
+async function pack(outcome, force) {
+  queuedBytes = 0;
+  const entries = await collect();
+  if (!entries.length) return outcome;
+  if (!force && !due(entries)) return { ...outcome, state: 'waiting' };
+
+  const present = [];
+  for (const entry of entries) {
+    if (entry.bytes !== null) {
+      present.push(entry);
+      continue;
+    }
+    const fields = mirror.SLOTS[entry.slot];
+    // eslint-disable-next-line no-await-in-loop
+    await jobs.patch(entry.id, {
+      [fields.state]: 'orphaned',
+      [fields.error]: 'local file missing, nothing to upload',
+      [fields.since]: null,
+    });
+    logger.warn({ id: entry.id, slot: entry.slot }, 'packing skipped, local file missing');
+    outcome.orphaned += 1;
+  }
+  if (!present.length) return { ...outcome, state: 'flushed' };
+
+  // Recorded the moment each object is pinned, so a crash loses at most the one in flight.
+  const record = async (i, { ref }) => {
+    const { id, slot, job } = present[i];
+    const fields = mirror.SLOTS[slot];
+    const patch = {
+      [fields.backend]: BACKEND,
+      [fields.key]: ref,
+      [fields.state]: 'published',
+      [fields.error]: null,
+      [fields.since]: null,
+    };
+    let patched = null;
+    try {
+      patched = await jobs.patch(id, patch);
+    } catch (err) {
+      logger.error({ id, slot, ref, err: err.message }, 'could not record a packed object, withdrawing it');
+    }
+    if (!patched) {
+      logger.warn({ id, slot, ref }, 'packed object not recorded (job gone or patch failed), withdrawn');
+      await withdraw(ref);
+      return;
+    }
+    try {
+      await mirror.dropReplaced(job, slot, patch);
+    } catch (err) {
+      logger.error({ id, slot, err: err.message }, 'could not drop the replaced object');
+    }
+    outcome.published += 1;
+  };
+
+  let results;
+  try {
+    results = await sdk.putPacked(present, record);
+  } catch (err) {
+    results = present.map(() => ({ error: err }));
+  }
+
+  for (let i = 0; i < present.length; i += 1) {
+    const { id, slot } = present[i];
+    const fields = mirror.SLOTS[slot];
+    const { error } = results[i];
+    if (!error) continue;
+    outcome.failed += 1;
+    logger.error({ id, slot, err: error.message }, 'packed upload failed, will retry');
+    // Out of the due set; the hourly retry sweep re-queues it with a fresh `since`.
+    // eslint-disable-next-line no-await-in-loop
+    await jobs.patch(id, {
+      [fields.state]: 'failed',
+      [fields.error]: error.message,
+      [fields.since]: null,
+    }).catch(() => {});
+  }
+  if (outcome.published) {
+    logger.info({ files: outcome.published, failed: outcome.failed }, 'packed upload finished');
+  }
+  return { ...outcome, state: outcome.failed && !outcome.published ? 'failed' : 'flushed' };
+}
+
 // One pending flush at a time. A slot whose 'packing' patch lands after the
 // flush has looked is picked up by the next flush or the hourly tick.
-function schedule() {
-  if (!started || scheduled) return;
+function schedule({ prune = false } = {}) {
+  if (!started) return;
+  pruneNext = pruneNext || prune;
+  if (scheduled) return;
   scheduled = true;
   queue.push(() => {
     scheduled = false;
-    return flush();
+    const wantPrune = pruneNext;
+    pruneNext = false;
+    return flush({ prune: wantPrune });
   }, queue.PUBLISH_LANE);
 }
 
@@ -207,15 +249,10 @@ function note(bytes) {
   if (queuedBytes >= config.SIA_SDK_PACK_MIN_BYTES) schedule();
 }
 
-// Never throws. Flush what is due, and release the space of deleted objects.
-async function tick() {
+// Flush what is due, then release the space of deleted objects, all on the publish lane.
+function tick() {
   if (!sia.readable(BACKEND)) return;
-  schedule();
-  try {
-    await sdk.prune();
-  } catch (err) {
-    logger.error({ err: err.message }, 'sia slab prune failed');
-  }
+  schedule({ prune: true });
 }
 
 // Server only: scripts that publish must never flush on their own.

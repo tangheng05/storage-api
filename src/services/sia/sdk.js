@@ -81,9 +81,9 @@ async function put({ name, filePath }) {
 | Small files sharing slabs. finalize() returns objects in add order and a
 | failed add registers none, so objects line up with the entries that were added.
 | Each result is { ref, bytes } or { error }: objects pinned before a failure
-| must still be recorded, or they leak quota.
+| must still be recorded, or they leak quota: onPinned(i, result) runs after each pin.
 */
-async function putPacked(entries) {
+async function putPacked(entries, onPinned) {
   if (!enabled()) throw new Error('sia_not_configured');
   const sdk = await client();
   const packed = sdk.uploadPacked();
@@ -122,7 +122,10 @@ async function putPacked(entries) {
       results[i] = { ref: obj.id(), bytes };
     } catch (error) {
       results[i] = { error };
+      continue;
     }
+    // eslint-disable-next-line no-await-in-loop
+    if (onPinned) await onPinned(i, results[i]);
   }
   return results;
 }
@@ -166,9 +169,9 @@ async function remove(ref) {
 }
 
 // Deleting an object only unpins it; its space comes back once unused slabs are pruned.
-async function prune() {
+async function prune(before) {
   if (!enabled()) throw new Error('sia_not_configured');
-  await (await client()).pruneSlabs();
+  await (await client()).pruneSlabs(before);
 }
 
 // Objects are encrypted and private either way; access is enforced by our routes.

@@ -196,6 +196,8 @@ async function reconcileSia({ id, kind, file, target }) {
     // Unreadable; treat as never published.
   }
   if (!job || !sia.isSia(job.storage_backend) || !job.sia_key) return {};
+  // Only s3d stores objects under a visibility path.
+  if (job.storage_backend !== 's3d') return {};
   // Moves an existing object, so what matters is its own driver, not SIA_DRIVER.
   if (!sia.readable(job.storage_backend)) return {};
 

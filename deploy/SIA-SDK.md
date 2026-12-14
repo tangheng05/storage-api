@@ -80,8 +80,9 @@ pm2 restart storage-api --update-env
 
 Suggested rollout, so a problem shows up on the least valuable data first:
 
-1. `SIA_MIRROR_TYPES=none`. Only documents go to the SDK. Create one, confirm
-   the job has `storage_backend: 'sia_sdk'` and an id in `sia_key`.
+1. `SIA_MIRROR_TYPES=none`. Only documents go to the SDK. Create one, then run
+   `node scripts/sia-sdk-status.js --flush` (this costs a slab) and confirm the
+   job has `storage_backend: 'sia_sdk'` and an id in `sia_key`.
 2. Delete the local copy and `GET` the document. It should restore and pass the
    hash check.
 3. Delete the document and confirm `sia_sdk:deleted` in the purge result.
@@ -125,14 +126,21 @@ as the bytes queued since the last flush reach `SIA_SDK_PACK_MIN_BYTES`. A flush
 runs only when one of the two thresholds is met. Scripts that publish
 (`storage-backfill.js`, `storage-verify.js --fix`) never flush; their files wait
 for the server. All waiting files go up as one packed upload; each object is
-pinned and its job set to `published` as soon as it lands. Flushes take an
+pinned and recorded (job set to `published`) before the next one is pinned; if
+the record fails, the object is withdrawn from Sia. Flushes take an
 exclusive lock file (`.sia-pack.lock`, beside `JOBS_DIR`) holding the pid, so
 the server and `sia-sdk-status.js --flush` cannot pack the same slots; a second
-flush reports `busy`, and a lock left by a dead process is taken over.
+flush reports `busy`, and a lock left by a dead process, by our own pid (a leftover from before a
+restart), or older than 6 hours is taken over.
 
 A re-published slot keeps its old object until the new one is recorded, then the
-old one is deleted. The hourly tick also prunes unused slabs, which is when
-deleted objects' space is actually reclaimed.
+old one is deleted. The hourly tick queues a flush on the publish lane that
+also prunes unused slabs while holding the lock, which is when deleted objects'
+space is actually reclaimed. Only slabs unused for 24 hours are pruned, so
+in-flight or very recent uploads are never touched.
+
+New documents and small files have only the local copy until the packer
+flushes, the same trade-off as s3d's daily flush.
 
 The local copy stays on disk until flushed, and `/cdn` serves it meanwhile, so
 users see nothing. If a local file has vanished before its flush, the slot is

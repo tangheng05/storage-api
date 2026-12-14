@@ -39,8 +39,9 @@ function fakeSdk() {
     direct: 0,
     packs: [],
     pruned: 0,
-    async pruneSlabs() {
+    async pruneSlabs(before) {
       fake.pruned += 1;
+      fake.pruneBefore = before;
     },
     failFinalize: false,
     onFinalize: null,
@@ -201,23 +202,61 @@ async function main() {
   check('the next flush picks it up', result.published === 2
     && (await slot(stuck.id)).mirror_state === 'published');
 
-  // Locking: a flush already in progress, and a lock left by a dead process.
+  // Locking: a lock held by another live process, and leftovers that are taken over.
   const lockPath = path.join(dir, '.sia-pack.lock');
-  await makeDoc(100);
-  let inner = null;
-  fake.onFinalize = async () => { inner = await packer.flush({ force: true }); };
-  result = await packer.flush({ force: true });
-  fake.onFinalize = null;
-  check('a concurrent flush returns busy', inner.state === 'busy' && result.published === 1
-    && !fs.existsSync(lockPath));
   await makeDoc(100);
   fs.writeFileSync(lockPath, '99999999');
   result = await packer.flush({ force: true });
   check('a stale lock is taken over and released', result.published === 1 && !fs.existsSync(lockPath));
+  await makeDoc(100);
   fs.writeFileSync(lockPath, String(process.pid));
-  check('a live lock holder blocks the flush', (await packer.flush({ force: true })).state === 'busy'
-    && fs.existsSync(lockPath));
+  const ownLock = await packer.flush({ force: true });
+  check('a lock with our own pid is taken over', ownLock.published === 1 && !fs.existsSync(lockPath));
+  await makeDoc(100);
+  fs.writeFileSync(lockPath, String(process.ppid));
+  const stale = new Date(Date.now() - 7 * 60 * 60 * 1000);
+  fs.utimesSync(lockPath, stale, stale);
+  const oldLock = await packer.flush({ force: true });
+  check('a lock older than the max age is taken over even if its pid is alive',
+    oldLock.published === 1 && !fs.existsSync(lockPath));
+  await makeDoc(100);
+  fs.writeFileSync(lockPath, String(process.ppid));
+  check('a fresh lock held by another live pid blocks', (await packer.flush({ force: true })).state === 'busy');
   fs.rmSync(lockPath);
+  await packer.flush({ force: true });
+
+  // Each object is recorded as soon as it is pinned; a failed record withdraws it.
+  const first = await makeDoc(100);
+  const second = await makeDoc(100);
+  const origPin = fake.pinObject;
+  let pins = 0;
+  let recordedAtSecondPin = -1;
+  fake.pinObject = async (obj) => {
+    pins += 1;
+    if (pins === 2) {
+      const states = await Promise.all([first, second].map((j) => slot(j.id)));
+      recordedAtSecondPin = states.filter((j) => j.mirror_state === 'published').length;
+    }
+    return origPin.call(fake, obj);
+  };
+  await packer.flush({ force: true });
+  fake.pinObject = origPin;
+  check('each object is recorded before the next is pinned', recordedAtSecondPin === 1);
+
+  const bad = await makeDoc(100);
+  const good = await makeDoc(100);
+  const realPatch = jobs.patch;
+  const sizeRec = fake.objects.size;
+  jobs.patch = async (id, patch) => {
+    if (id === bad.id && patch.mirror_state === 'published') throw new Error('disk full');
+    return realPatch(id, patch);
+  };
+  result = await packer.flush({ force: true });
+  jobs.patch = realPatch;
+  check('a throwing patch withdraws that object and the loop goes on', result.published === 1
+    && fake.objects.size === sizeRec + 1 && (await slot(good.id)).mirror_state === 'published'
+    && (await slot(bad.id)).mirror_state === 'packing');
+  await packer.flush({ force: true });
 
   const sizeBefore = fake.objects.size;
   const doomed = await makeDoc(100);
@@ -249,11 +288,27 @@ async function main() {
   packer.schedule();
   check('schedule queues again once the flush has run', pushed.length === 3);
 
+  await pushed[pushed.length - 1][0]();
+  const pre = pushed.length;
   await packer.tick();
-  check('the hourly tick prunes slabs', fake.pruned === 1);
+  check('the hourly tick queues a flush on the publish lane', pushed.length === pre + 1
+    && pushed[pre][1] === queue.PUBLISH_LANE && fake.pruned === 0);
+  const prunedBefore = fake.pruned;
+  await pushed[pre][0]();
+  const age = Date.now() - fake.pruneBefore.getTime();
+  check('the queued flush prunes with a 24h cutoff', fake.pruned === prunedBefore + 1
+    && Math.abs(age - 24 * 60 * 60 * 1000) < 60 * 1000);
+  let lockedDuring = false;
+  fake.pruneSlabs = async () => { lockedDuring = fs.existsSync(lockPath); };
+  await packer.flush({ prune: true });
+  check('prune runs while the lock is held', lockedDuring && !fs.existsSync(lockPath));
+  let busyPruned = false;
+  fake.pruneSlabs = async () => { busyPruned = true; };
+  fs.writeFileSync(lockPath, String(process.ppid));
+  check('a busy flush does not prune', (await packer.flush({ prune: true })).state === 'busy' && !busyPruned);
+  fs.rmSync(lockPath);
   fake.pruneSlabs = async () => { throw new Error('indexer down'); };
-  await packer.tick();
-  check('a failing prune never throws', true);
+  check('a failing prune never throws', (await packer.flush({ prune: true })).state !== 'failed');
 
   const listed = await sdk.listObjects();
   check('listObjects returns names from the change feed', listed.length === fake.objects.size
