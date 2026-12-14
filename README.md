@@ -7,6 +7,8 @@ Upload and storage service for video, audio and images. It runs behind
 - Files are converted with ffmpeg and sharp, scanned, then published.
 - Public files go to S5 on [Sia](https://sia.tech) and get a CID (BLAKE3 hash).
 - Paid files stay on local disk behind signed URLs and never get a CID.
+- Sia storage goes through s3d by default, or the official Sia SDK with
+  `SIA_DRIVER=sdk` ([deploy/SIA-SDK.md](deploy/SIA-SDK.md)).
 - Public files can get a permanent copy on [Arweave](https://arweave.org).
 
 You can check any Serey file at [cid.serey.io](https://cid.serey.io)
@@ -25,7 +27,9 @@ flowchart LR
     gate -- "public, S5_TYPES" --> s5["S5 node"]
     gate -- "private, deferred<br/>or not S5" --> disk[("local disk")]
     disk -- "/promote" --> s5
-    gate -. "SIA_MIRROR_TYPES" .-> s3d
+    gate -. "SIA_MIRROR_TYPES,<br/>SIA_DRIVER=s3d" .-> s3d
+    gate -. "SIA_MIRROR_TYPES,<br/>SIA_DRIVER=sdk" .-> sdk["Sia SDK<br/>(packed)"]
+    sdk --> sia
     s5 --> s3d["s3d"]
     s3d --> sia[("Sia")]
     viewer["Viewer"] -- "GET /cdn" --> cdn["/cdn resolver"]
@@ -38,11 +42,12 @@ flowchart LR
     main["Main API"] -- "POST /arweave" --> forever["Forever:<br/>verify CID + scan"]
     forever -- "Turbo" --> arweave
     main -- "/documents" --> docs["documents"]
-    docs --> s3d
+    docs -- "SIA_DRIVER" --> s3d
+    docs -. "sdk" .-> sdk
     docs -- "/:id/arweave" --> arweave
     main -- "/archive" --> export["zip export"]
     export -- "same lookup" --> cdn
-    main -- "DELETE" --> purge["delete:<br/>disk, S5 blob, s3d"]
+    main -- "DELETE" --> purge["delete:<br/>disk, S5 blob, s3d / SDK"]
     mod["Moderator"] -- "/moderation/blocklist" --> gate
 ```
 
@@ -54,7 +59,7 @@ flowchart LR
   private later, so set `visibility: 'private'` when uploading.
 - **Deferred:** `defer_publish` keeps a file local until `/promote`. Use it
   for drafts.
-- **Documents:** post text is stored on disk and in s3d, never on S5.
+- **Documents:** post text is stored on disk and in s3d (or the Sia SDK), never on S5.
 - **Delete** removes the local file and the S5 blob, so the CID stops working.
 
 ## Forever (Arweave)
@@ -151,6 +156,7 @@ in `scripts/`.
 - [deploy/SETUP.md](deploy/SETUP.md): server setup
 - [deploy/OPERATIONS.md](deploy/OPERATIONS.md): health checks and known issues
 - [deploy/s5/README.md](deploy/s5/README.md): S5 node and s3d setup
+- [deploy/SIA-SDK.md](deploy/SIA-SDK.md): Sia SDK driver, `SIA_DRIVER`, packing and quota
 - [VERIFY.md](VERIFY.md): verify files without credentials
 
 ## License

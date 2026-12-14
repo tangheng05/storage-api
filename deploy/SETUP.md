@@ -241,6 +241,9 @@ State lives outside the checkout, at `/var/lib/s5/config/config.toml` and
 everything on Sia is sealed with. The 12-word recovery phrase is shown once by
 `s3d login` and stored nowhere, so write it down then.
 
+Not using s3d for new uploads? The Sia SDK driver (`SIA_DRIVER=sdk`) needs no
+container; see [SIA-SDK.md](SIA-SDK.md). S5 still needs s3d either way.
+
 Three settings in the node's `config.toml` that are not optional:
 
 - `[http.api] domain` must match the hostname the proxy serves. The node builds

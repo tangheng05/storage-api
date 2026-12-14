@@ -150,6 +150,9 @@ else substitutes.
 | `/var/lib/s5/config/config.toml` | the node's keypair seed |
 | `ARWEAVE_JWK_PATH` (if Forever is on) | the platform Arweave wallet. Holds the Turbo credits; anyone with it can spend them. |
 
+If `SIA_DRIVER=sdk` is in use, also back up `SIA_SDK_APP_KEY` and its own
+recovery phrase; see [SIA-SDK.md](SIA-SDK.md).
+
 Keep a copy off the server. Losing the phrase loses every stored file, not just
 the ability to serve them. The wallet is the opposite case: nothing already on
 Arweave depends on it, but it is money, so keep it in a secrets store and out
@@ -166,7 +169,9 @@ every CID and s3d key), the media directories, and `.env`.
    uploads land mid-copy.
 3. Copy `/var/lib/s3d/`, `/var/lib/s5/`, `JOBS_DIR`, the media directories and
    `.env`.
-4. Bring up s3d and the S5 node. Confirm `docker exec s3d s3d status` reports
+4. For the SDK driver, copy `SIA_SDK_APP_KEY` in `.env` and run
+   `node scripts/sia-sdk-connect.js --check` ([SIA-SDK.md](SIA-SDK.md)).
+   Bring up s3d and the S5 node. Confirm `docker exec s3d s3d status` reports
    the same Uploaded count as the old box.
 5. Start the storage API. Run the health check above. On the new proxy host,
    confirm **Cache Assets is off** -- it defaults on for new hosts and breaks
