@@ -31,6 +31,8 @@ const app = require('./app');
 const tusServer = require('./tus');
 const processor = require('./services/processor');
 const mirror = require('./services/mirror');
+const sia = require('./services/sia');
+const packer = require('./services/sia/packer');
 const forever = require('./services/forever');
 const arweave = require('./services/arweave');
 
@@ -46,6 +48,7 @@ setInterval(() => {
   try {
     processor.sweepHeld();
     mirror.recoverOnBoot();
+    if (sia.readable('sia_sdk')) packer.schedule();
   } catch (err) {
     logger.error({ err: err.message }, 'hourly retry sweep failed');
   }
@@ -60,6 +63,7 @@ app.listen(config.PORT, () => {
     try {
       mirror.recoverOnBoot();
       forever.recoverOnBoot();
+      if (sia.readable('sia_sdk')) packer.schedule();
     } catch (err) {
       logger.error({ err: err.message }, 'storage recovery sweep failed');
     }

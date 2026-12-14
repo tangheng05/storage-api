@@ -1,3 +1,4 @@
+const fsp = require('fs/promises');
 const path = require('path');
 
 const config = require('../config');
@@ -23,12 +24,14 @@ const SLOTS = {
     backend: 'storage_backend',
     state: 'mirror_state',
     error: 'mirror_error',
+    since: 'packing_since',
   },
   thumb: {
     cid: 's5_thumb_cid',
     key: 'sia_thumb_key',
     state: 'thumb_state',
     error: 'thumb_error',
+    since: 'thumb_packing_since',
   },
 };
 
@@ -123,6 +126,22 @@ async function publish({
       };
     }
 
+    // A slab costs the same however little is in it, so small files wait to share one.
+    if (backend === 'sia_sdk' && (await fsp.stat(filePath)).size < config.SIA_SDK_PACK_MIN_BYTES) {
+      // eslint-disable-next-line global-require
+      require('./sia/packer').schedule();
+      return {
+        url: null,
+        patch: {
+          ...(fields.backend ? { [fields.backend]: backend } : {}),
+          [fields.key]: null,
+          [fields.state]: 'packing',
+          [fields.error]: null,
+          [fields.since]: new Date().toISOString(),
+        },
+      };
+    }
+
     const { ref, bytes } = await sia.put(backend, { name, filePath });
     logger.info({ id, key: ref, bytes, slot }, `published to ${backend}`);
     return {
@@ -167,12 +186,9 @@ async function retry(id, { force = false, states = null } = {}) {
     const wanted = states ? states.includes(state) : (force ? !!state : state === 'failed');
     if (!wanted) continue;
 
-    const file = slot === 'thumb' ? `${id}.jpg` : fileFromJob(job);
-    if (!file) continue;
-    const filePath = slot === 'thumb'
-      ? path.join(config.THUMBS_DIR, file)
-      : localPathFor(job, file);
-    if (!filePath) continue;
+    const target = slotTarget(job, slot);
+    if (!target) continue;
+    const { file, filePath } = target;
 
     // eslint-disable-next-line no-await-in-loop
     if (!(await exists(filePath))) {
@@ -188,7 +204,7 @@ async function retry(id, { force = false, states = null } = {}) {
     // eslint-disable-next-line no-await-in-loop
     const { patch } = await publish({
       id,
-      kind: slot === 'thumb' ? 'thumbnails' : kindFor(job.media_type),
+      kind: target.kind,
       mediaType: job.media_type,
       file,
       filePath,
@@ -215,6 +231,15 @@ const KINDS = {
 };
 function kindFor(mediaType) {
   return KINDS[mediaType] || 'videos';
+}
+
+// Where a slot's local file lives, or null when the job does not say.
+function slotTarget(job, slot) {
+  const file = slot === 'thumb' ? `${job.id}.jpg` : fileFromJob(job);
+  if (!file) return null;
+  const filePath = slot === 'thumb' ? path.join(config.THUMBS_DIR, file) : localPathFor(job, file);
+  if (!filePath) return null;
+  return { file, filePath, kind: slot === 'thumb' ? 'thumbnails' : kindFor(job.media_type) };
 }
 
 function fileFromJob(job) {
@@ -383,6 +408,7 @@ module.exports = {
   publicUrl,
   localPathFor,
   fileFromJob,
+  slotTarget,
   kindFor,
   SLOTS,
 };

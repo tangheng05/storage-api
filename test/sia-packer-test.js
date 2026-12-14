@@ -1,0 +1,225 @@
+#!/usr/bin/env node
+/*
+| Sia SDK packer test: node test/sia-packer-test.js (no framework, just run it).
+| Drives mirror.publish and src/services/sia/packer.js against an in-memory
+| fake of the SDK's packed upload. Proves when we flush and what we record,
+| NOT that a real indexer packs this way; scripts/sia-sdk-status.js --flush does.
+*/
+process.env.STORAGE_TEST = '1';
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+const assert = require('assert');
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sia-packer-test-'));
+process.env.UPLOAD_API_KEY = process.env.UPLOAD_API_KEY || 'sia-test';
+process.env.SIA_ENABLED = 'true';
+process.env.SIA_DRIVER = 'sdk';
+process.env.SIA_SDK_APP_KEY = crypto.randomBytes(32).toString('hex');
+process.env.SIA_SDK_PACK_MIN_BYTES = '1024';
+process.env.SIA_SDK_PACK_MAX_AGE_HOURS = '24';
+process.env.JOBS_DIR = path.join(dir, 'jobs');
+process.env.DOCUMENTS_DIR = path.join(dir, 'documents');
+process.env.S5_ENABLED = 'false';
+
+const sha256 = (b) => crypto.createHash('sha256').update(b).digest('hex');
+let passed = 0;
+const check = (name, cond) => {
+  assert.ok(cond, `FAILED: ${name}`);
+  passed += 1;
+  console.log(`  ${String(passed).padStart(2)}. ${name}`);
+};
+
+function fakeSdk() {
+  const objects = new Map();
+  let counter = 0;
+  const fake = {
+    objects,
+    direct: 0,
+    packs: [],
+    failFinalize: false,
+    onFinalize: null,
+    async uploadPath(obj, filePath) {
+      fake.direct += 1;
+      return fake.make(fs.readFileSync(filePath));
+    },
+    make(bytes) {
+      counter += 1;
+      const id = sha256(Buffer.concat([bytes, Buffer.from(String(counter))]));
+      const entry = { id, bytes, metadata: null };
+      return {
+        id: () => id,
+        size: () => BigInt(bytes.length),
+        updateMetadata: (m) => { entry.metadata = JSON.parse(m.toString()); },
+        entry,
+      };
+    },
+    uploadPacked() {
+      const files = [];
+      const upload = {
+        cancelled: false,
+        async addPath(p) {
+          files.push(fs.readFileSync(p));
+        },
+        async finalize() {
+          if (fake.failFinalize) throw new Error('app error: indexer unreachable');
+          if (fake.onFinalize) await fake.onFinalize();
+          fake.packs.push(files.length);
+          return files.map((b) => fake.make(b));
+        },
+        cancel() { upload.cancelled = true; },
+      };
+      fake.lastUpload = upload;
+      return upload;
+    },
+    async pinObject(obj) {
+      objects.set(obj.id(), obj.entry);
+    },
+    async deleteObject(id) {
+      if (!objects.delete(id)) throw new Error(`app error: Api(404, "object ${id} not found")`);
+    },
+    async objectEventSummaries(cursor) {
+      if (cursor) return [];
+      return [...objects.values()].map((e, i) => ({
+        id: e.id,
+        deleted: false,
+        updatedAt: new Date(i),
+        object: { size: BigInt(e.bytes.length), metadata: Buffer.from(JSON.stringify(e.metadata)) },
+      }));
+    },
+  };
+  return fake;
+}
+
+async function main() {
+  const jobs = require('../src/services/jobs');
+  const mirror = require('../src/services/mirror');
+  const packer = require('../src/services/sia/packer');
+  const queue = require('../src/services/queue');
+  const sdk = require('../src/services/sia/sdk');
+  const config = require('../src/config');
+
+  // Recorded, never run, so no background flush races the checks.
+  const pushed = [];
+  queue.push = (task, lane) => pushed.push([task, lane]);
+
+  const fake = fakeSdk();
+  sdk.useClient(fake);
+  fs.mkdirSync(config.JOBS_DIR, { recursive: true });
+  fs.mkdirSync(config.DOCUMENTS_DIR, { recursive: true });
+
+  let n = 0;
+  // A ready document job whose file is `size` bytes, published the way the route does.
+  async function makeDoc(size) {
+    n += 1;
+    const id = `01J00000000000000000000${String(n).padStart(3, '0')}`;
+    const file = `${id}.json`;
+    const filePath = path.join(config.DOCUMENTS_DIR, file);
+    fs.writeFileSync(filePath, Buffer.alloc(size, n));
+    await jobs.create(id, {
+      state: 'ready', media_type: 'document', visibility: 'private', url: `http://x/documents/${file}`,
+    });
+    const { patch } = await mirror.publish({
+      id, kind: 'documents', mediaType: 'document', file, filePath, visibility: 'private',
+    });
+    await jobs.patch(id, patch);
+    return { id, file, filePath, patch };
+  }
+  const slot = async (id) => jobs.get(id);
+  const hoursAgo = (h) => new Date(Date.now() - h * 3600 * 1000).toISOString();
+
+  const small = await makeDoc(300);
+  check('a small file is marked packing', small.patch.mirror_state === 'packing'
+    && small.patch.sia_key === null && small.patch.storage_backend === 'sia_sdk');
+  check('packing records when it was queued', Date.now() - Date.parse(small.patch.packing_since) < 5000);
+  check('nothing is uploaded for a small file', fake.direct === 0 && fake.objects.size === 0);
+
+  const big = await makeDoc(2000);
+  check('a file over the threshold uploads directly', big.patch.mirror_state === 'published'
+    && fake.objects.has(big.patch.sia_key) && fake.direct === 1);
+
+  let result = await packer.flush();
+  check('under the threshold and young: no flush', result.state === 'waiting' && fake.packs.length === 0);
+
+  const b = await makeDoc(400);
+  const c = await makeDoc(400);
+  result = await packer.flush();
+  check('threshold reached: one packed upload with every file', result.published === 3
+    && fake.packs.length === 1 && fake.packs[0] === 3);
+  const jobsAfter = await Promise.all([small, b, c].map((d) => slot(d.id)));
+  const ids = jobsAfter.map((j) => j.sia_key);
+  check('all slots published with distinct ids', jobsAfter.every((j) => j.mirror_state === 'published'
+    && j.mirror_error === null && j.packing_since === null) && new Set(ids).size === 3
+    && ids.every((id) => fake.objects.has(id)));
+  check('each id holds its own file and name', [small, b, c].every((d, i) => {
+    const entry = fake.objects.get(ids[i]);
+    return entry.bytes.equals(fs.readFileSync(d.filePath))
+      && entry.metadata.name === `private/documents/${d.file}` && entry.metadata.size === entry.bytes.length;
+  }));
+
+  const old = await makeDoc(100);
+  await jobs.patch(old.id, { packing_since: hoursAgo(25) });
+  result = await packer.flush();
+  check('under the threshold but old: flushes', result.published === 1 && fake.packs.length === 2);
+
+  const forced = await makeDoc(100);
+  check('young single file waits', (await packer.flush()).state === 'waiting');
+  result = await packer.flush({ force: true });
+  check('force flushes below the threshold', result.published === 1
+    && (await slot(forced.id)).mirror_state === 'published');
+
+  const gone = await makeDoc(100);
+  fs.rmSync(gone.filePath);
+  result = await packer.flush({ force: true });
+  const goneJob = await slot(gone.id);
+  check('missing local file becomes orphaned', result.orphaned === 1 && goneJob.mirror_state === 'orphaned'
+    && !goneJob.sia_key);
+
+  const stuck = await makeDoc(100);
+  const before = fake.objects.size;
+  fake.failFinalize = true;
+  result = await packer.flush({ force: true });
+  fake.failFinalize = false;
+  const stuckJob = await slot(stuck.id);
+  check('a failed packed upload keeps the slot packing with the error', result.state === 'failed'
+    && stuckJob.mirror_state === 'packing' && /unreachable/.test(stuckJob.mirror_error)
+    && fake.objects.size === before && fake.lastUpload.cancelled);
+  result = await packer.flush({ force: true });
+  check('the next flush picks it up', result.published === 1
+    && (await slot(stuck.id)).mirror_state === 'published');
+
+  const doomed = await makeDoc(100);
+  const keeper = await makeDoc(100);
+  fake.onFinalize = async () => { await jobs.remove(doomed.id); };
+  result = await packer.flush({ force: true });
+  fake.onFinalize = null;
+  check('a job deleted mid-flight has its object removed', result.published === 1
+    && fake.objects.size === before + 2 && !(await jobs.get(doomed.id))
+    && (await slot(keeper.id)).mirror_state === 'published');
+
+  await makeDoc(100);
+  const queued = pushed.length;
+  mirror.recoverOnBoot();
+  check('recoverOnBoot ignores packing slots', pushed.length === queued);
+  check('many publishes queue one flush on the publish lane', pushed.length === 1
+    && pushed[0][1] === queue.PUBLISH_LANE);
+  await pushed[0][0]();
+  packer.schedule();
+  check('schedule queues again once the flush has run', pushed.length === 2);
+
+  const listed = await sdk.listObjects();
+  check('listObjects returns names from the change feed', listed.length === fake.objects.size
+    && listed.every((o) => /^private\/documents\//.test(o.name)));
+
+  const report = await mirror.purge(await slot((await makeDoc(100)).id));
+  check('purge of a packing slot has nothing to delete on Sia', JSON.stringify(report) === '{}');
+
+  console.log(`\n${passed} checks passed`);
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

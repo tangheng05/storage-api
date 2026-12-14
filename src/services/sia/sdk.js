@@ -77,6 +77,56 @@ async function put({ name, filePath }) {
   return { ref: obj.id(), bytes: size };
 }
 
+/*
+| Small files sharing slabs. finalize() returns objects in add order and a
+| failed add registers none, so objects line up with the entries that were added.
+| Each result is { ref, bytes } or { error }: objects pinned before a failure
+| must still be recorded, or they leak quota.
+*/
+async function putPacked(entries) {
+  if (!enabled()) throw new Error('sia_not_configured');
+  const sdk = await client();
+  const packed = sdk.uploadPacked();
+  const results = new Array(entries.length);
+  const added = [];
+
+  let objects;
+  try {
+    for (let i = 0; i < entries.length; i += 1) {
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        await packed.addPath(entries[i].filePath);
+        added.push(i);
+      } catch (error) {
+        results[i] = { error };
+      }
+    }
+    objects = await packed.finalize();
+  } catch (err) {
+    packed.cancel();
+    throw err;
+  }
+  if (objects.length !== added.length) {
+    throw new Error(`packed upload returned ${objects.length} objects for ${added.length} files`);
+  }
+
+  for (let k = 0; k < added.length; k += 1) {
+    const i = added[k];
+    const obj = objects[k];
+    const bytes = Number(obj.size());
+    try {
+      const { name } = entries[i];
+      obj.updateMetadata(Buffer.from(JSON.stringify({ name, contentType: contentTypeFor(name), size: bytes })));
+      // eslint-disable-next-line no-await-in-loop
+      await sdk.pinObject(obj);
+      results[i] = { ref: obj.id(), bytes };
+    } catch (error) {
+      results[i] = { error };
+    }
+  }
+  return results;
+}
+
 // null when absent -- proves the backup is present, not merely recorded.
 async function head(ref) {
   if (!enabled()) throw new Error('sia_not_configured');
@@ -120,6 +170,35 @@ async function setVisibility({ ref }) {
   return { ref };
 }
 
+// Every live object with the name we stored in its metadata, from the indexer's change feed.
+async function listObjects() {
+  if (!enabled()) throw new Error('sia_not_configured');
+  const sdk = await client();
+  const live = new Map();
+  const page = 500;
+  let cursor = null;
+  for (;;) {
+    // eslint-disable-next-line no-await-in-loop
+    const events = await sdk.objectEventSummaries(cursor, page);
+    events.forEach((event) => {
+      if (event.deleted || !event.object) {
+        live.delete(event.id);
+        return;
+      }
+      let name = null;
+      try {
+        ({ name = null } = JSON.parse(event.object.metadata.toString()));
+      } catch {
+        // Not ours: metadata another app wrote.
+      }
+      live.set(event.id, { id: event.id, name, bytes: Number(event.object.size) });
+    });
+    if (events.length < page) return [...live.values()];
+    const last = events[events.length - 1];
+    cursor = { id: last.id, after: last.updatedAt };
+  }
+}
+
 async function account() {
   const info = await (await client()).account();
   return Object.fromEntries(
@@ -131,10 +210,12 @@ module.exports = {
   enabled,
   appMetadata,
   put,
+  putPacked,
   head,
   getToFile,
   remove,
   setVisibility,
   account,
+  listObjects,
   useClient,
 };
