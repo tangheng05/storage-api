@@ -122,7 +122,8 @@ module.exports = {
   SIA_SDK_APP_ID: process.env.SIA_SDK_APP_ID || '52d007da1c359db05cd2f8311db536ddad7a532ce242ae8ac911618961856812',
   SIA_SDK_APP_NAME: process.env.SIA_SDK_APP_NAME || 'Serey Storage',
   SIA_SDK_APP_DESCRIPTION: process.env.SIA_SDK_APP_DESCRIPTION || 'Media and document storage for Serey',
-  SIA_SDK_SERVICE_URL: process.env.SIA_SDK_SERVICE_URL || '',
+  // The indexer rejects a connection without one.
+  SIA_SDK_SERVICE_URL: process.env.SIA_SDK_SERVICE_URL || PUBLIC_BASE_URL,
   SIA_SDK_PACK_MIN_BYTES: num(process.env.SIA_SDK_PACK_MIN_BYTES, 40 * 1024 * 1024),
   SIA_SDK_PACK_MAX_AGE_HOURS: num(process.env.SIA_SDK_PACK_MAX_AGE_HOURS, 24),
 
