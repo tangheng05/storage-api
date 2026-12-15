@@ -104,6 +104,7 @@ async function locate({ kind, file, allowPrivate = false, owner = null }) {
   const localPath = localPathOf(job, kind, file);
   if (!localPath) return { ok: false, status: 404 };
   if (!(await exists(localPath))) {
+    if (kind === 'thumbnails' && file !== `${id}.jpg`) return { ok: false, status: 404 };
     const slot = kind === 'thumbnails' ? 'thumb' : 'main';
     if (!(await restore.restoreIfPublished(job, slot, localPath))) return { ok: false, status: 404 };
   }

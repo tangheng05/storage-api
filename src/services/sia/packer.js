@@ -9,9 +9,7 @@ const mirror = require('../mirror');
 const sia = require('./index');
 const sdk = require('./sdk');
 
-// SDK uploads wait here until together they fill their slabs (or get old
-// enough that waiting costs more than the padding), then go up as one packed
-// upload. Objects span slabs, so only the batch total matters.
+// Queues SDK uploads until the batch fills its slabs or ages out. Objects span slabs, so only the total matters.
 
 const BACKEND = 'sia_sdk';
 
@@ -51,11 +49,12 @@ async function collect() {
   await Promise.all(sizes.map(async (entry) => {
     try {
       Object.assign(entry, { bytes: (await fsp.stat(entry.filePath)).size });
-    } catch {
-      // Left null: flush marks it orphaned.
+    } catch (err) {
+      // Left null only when the file is gone, so flush orphans it; any other error waits for the next flush.
+      if (err.code !== 'ENOENT') Object.assign(entry, { skip: true });
     }
   }));
-  return entries;
+  return entries.filter((entry) => !entry.skip);
 }
 
 const totalBytes = (entries) => entries.reduce((sum, e) => sum + (e.bytes || 0), 0);
@@ -141,8 +140,14 @@ async function flush({ force = false, prune = false } = {}) {
     logger.error({ err: err.message }, 'packer flush failed');
     return { ...outcome, state: 'failed' };
   } finally {
-    if (locked) await fsp.rm(LOCK_PATH, { force: true });
+    if (locked) await releaseLock();
   }
+}
+
+// Never removes a lock another process took over after ours went stale.
+async function releaseLock() {
+  const pid = parseInt(await fsp.readFile(LOCK_PATH, 'utf8').catch(() => ''), 10);
+  if (pid === process.pid) await fsp.rm(LOCK_PATH, { force: true });
 }
 
 // Under the flush lock, so no upload is in flight; the cutoff also spares slabs from very recent ones.

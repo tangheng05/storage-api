@@ -95,7 +95,9 @@ router.post('/:kind/:file/visibility', requireUploadKey, async (req, res) => {
       // and hope. A record that's simply absent (legacy file) is allowed.
       unreadable = true;
     }
-    if (unreadable || (job && (job.storage_backend === 's5' || job.s5_cid))) {
+    const onS5 = job && (job.storage_backend === 's5' || job.s5_cid
+      || job.thumb_backend === 's5' || job.s5_thumb_cid);
+    if (unreadable || onS5) {
       logger.warn({ id, kind: req.params.kind }, 'refused premium flip for s5-published media');
       return res.status(409).json({
         error: 'immutable_public_media',

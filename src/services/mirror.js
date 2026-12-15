@@ -179,11 +179,12 @@ function slotBackend(job, slot) {
   return sia.backendOf(job[SLOTS[slot].backend]);
 }
 
-async function presentOnSdk(job, slot) {
+async function presentOnSdk(job, slot, filePath) {
   const key = job[SLOTS[slot].key];
   if (!key || slotBackend(job, slot) !== 'sia_sdk' || !sia.readable('sia_sdk')) return false;
   try {
-    return (await sia.head('sia_sdk', key)) !== null;
+    const remote = await sia.head('sia_sdk', key);
+    return remote !== null && remote.bytes === (await fsp.stat(filePath)).size;
   } catch (err) {
     // Unknown, so assume present rather than upload a duplicate.
     logger.warn({ id: job.id, slot, err: err.message }, 'could not check the existing sdk object');
@@ -228,7 +229,8 @@ async function retry(id, { force = false, states = null } = {}) {
     const fields = SLOTS[slot];
     const state = job[fields.state];
     const wanted = states ? states.includes(state) : (force ? !!state : state === 'failed');
-    if (!wanted) continue;
+    // The packer owns a packing slot; re-publishing it would only reset its age.
+    if (!wanted || state === 'packing') continue;
 
     const target = slotTarget(job, slot);
     if (!target) continue;
@@ -247,7 +249,7 @@ async function retry(id, { force = false, states = null } = {}) {
 
     // A forced re-push of an SDK object still on the indexer would only duplicate it.
     // eslint-disable-next-line no-await-in-loop
-    if (force && state === 'published' && (await presentOnSdk(job, slot))) continue;
+    if (force && state === 'published' && (await presentOnSdk(job, slot, filePath))) continue;
 
     // eslint-disable-next-line no-await-in-loop
     const { patch } = await publish({

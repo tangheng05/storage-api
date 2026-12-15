@@ -246,6 +246,16 @@ async function main() {
   const reuploaded = await jobsSvc.get(SW);
   check('a forced retry re-uploads when the object is gone', fake.uploads === uploads + 1
     && reuploaded.sia_key !== switched.sia_key && fake.objects.has(reuploaded.sia_key));
+  fs.appendFileSync(path.join(config.DOCUMENTS_DIR, swFile), ' ');
+  await mirror.retry(SW, { force: true });
+  const resized = await jobsSvc.get(SW);
+  check('a forced retry re-uploads when the local size drifted, dropping the old object', fake.uploads === uploads + 2
+    && resized.sia_key !== reuploaded.sia_key && !fake.objects.has(reuploaded.sia_key));
+  const since = new Date(Date.now() - 3600 * 1000).toISOString();
+  await jobsSvc.patch(SW, { mirror_state: 'packing', packing_since: since });
+  await mirror.retry(SW, { force: true });
+  check('a forced retry leaves a packing slot to the packer', fake.uploads === uploads + 2
+    && (await jobsSvc.get(SW)).packing_since === since);
 
   // SIA_DRIVER=sdk but the sdk unusable: existing s3d objects must still move and serve.
   const MV = '01J0000000000000000000000C';

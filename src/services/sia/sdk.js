@@ -150,9 +150,13 @@ async function getToFile({ ref, filePath }) {
 
   await fsp.mkdir(path.dirname(filePath), { recursive: true });
   // Temp name then rename, so an interrupted restore cannot leave a truncated file.
-  const tmpPath = path.join(path.dirname(filePath), `.${path.basename(filePath)}.restore`);
-  await pipeline(Readable.fromWeb(sdk.download(obj)), fs.createWriteStream(tmpPath));
-  await fsp.rename(tmpPath, filePath);
+  const tmpPath = path.join(path.dirname(filePath), `.${path.basename(filePath)}.${process.pid}-${Date.now()}.restore`);
+  try {
+    await pipeline(Readable.fromWeb(sdk.download(obj)), fs.createWriteStream(tmpPath));
+    await fsp.rename(tmpPath, filePath);
+  } finally {
+    await fsp.rm(tmpPath, { force: true });
+  }
 
   const { size } = await fsp.stat(filePath);
   return { bytes: size };

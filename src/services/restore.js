@@ -10,6 +10,28 @@ const logger = require('./logger');
 // path -> promise, so a burst of requests for one missing file downloads it once.
 const inflight = new Map();
 
+// Bounds what anonymous /cdn requests for many missing files can start.
+const MAX_ACTIVE = 2;
+const RETRY_AFTER_MS = 10 * 60 * 1000;
+const failedAt = new Map();
+let active = 0;
+const waiting = [];
+
+async function limited(fn) {
+  while (active >= MAX_ACTIVE) {
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((resolve) => { waiting.push(resolve); });
+  }
+  active += 1;
+  try {
+    return await fn();
+  } finally {
+    active -= 1;
+    const next = waiting.shift();
+    if (next) next();
+  }
+}
+
 const sha256File = (p) => new Promise((resolve, reject) => {
   const hash = crypto.createHash('sha256');
   fs.createReadStream(p).on('data', (c) => hash.update(c)).on('error', reject)
@@ -53,7 +75,7 @@ async function download(job, slot, filePath) {
 // Throws on a failed download or a mismatch (err.status 502); false when there is nothing to restore from.
 function restore(job, slot, filePath) {
   if (!inflight.has(filePath)) {
-    const run = download(job, slot, filePath).finally(() => inflight.delete(filePath));
+    const run = limited(() => download(job, slot, filePath)).finally(() => inflight.delete(filePath));
     inflight.set(filePath, run);
   }
   return inflight.get(filePath);
@@ -62,9 +84,13 @@ function restore(job, slot, filePath) {
 // Never throws: the caller answers 404 as it would for any missing file.
 async function restoreIfPublished(job, slot, filePath) {
   if (job[mirror.SLOTS[slot].state] !== 'published') return false;
+  if (Date.now() - (failedAt.get(filePath) || 0) < RETRY_AFTER_MS) return false;
   try {
-    return await restore(job, slot, filePath);
+    const restored = await restore(job, slot, filePath);
+    failedAt.delete(filePath);
+    return restored;
   } catch (err) {
+    failedAt.set(filePath, Date.now());
     logger.warn({ id: job.id, slot, err: err.message }, 'could not restore the local copy from Sia');
     return false;
   }
