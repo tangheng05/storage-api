@@ -67,6 +67,7 @@ const jobs = require('../src/services/jobs');
 const blobs = new Map();
 const tusUploads = new Map();
 let seq = 0;
+let tusConflict = null;
 
 const readBody = (req) => new Promise((resolve) => {
   const chunks = [];
@@ -90,6 +91,10 @@ const stub = http.createServer(async (req, res) => {
   }
 
   if (req.method === 'POST' && url.pathname === '/s5/upload/tus') {
+    if (tusConflict) {
+      res.writeHead(409).end(tusConflict);
+      return;
+    }
     seq += 1;
     const id = `t${seq}`;
     tusUploads.set(id, {
@@ -206,6 +211,14 @@ async function main() {
     bigPut.cid === (await s5.hashFile(big)).cid);
   const meta = [...tusUploads.values()].pop().metadata;
   ok('tus creation carries the blake3 hash metadata', /^hash [A-Za-z0-9+/=]+$/.test(meta));
+
+  tusConflict = `Raw file with CID ${bigPut.cid} has already been uploaded to this node`;
+  const repeat = await s5.putFile({ filePath: big });
+  ok('a re-upload of bytes the node already serves still publishes', repeat.cid === bigPut.cid);
+  tusConflict = 'some other conflict';
+  ok('any other 409 still fails',
+    await s5.putFile({ filePath: big }).then(() => false, (err) => /409/.test(err.message)));
+  tusConflict = null;
   require('../src/config').S5_SMALL_MAX_BYTES = realCeiling;
 
   // A restore verifies itself: the CID is the hash.

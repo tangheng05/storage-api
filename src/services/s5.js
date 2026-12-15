@@ -163,7 +163,10 @@ async function uploadTus(filePath, { size, hash }) {
     }),
   });
   if (create.status !== 201) {
-    throw new Error(`s5 tus create failed: ${create.status} ${(await create.text()).slice(0, 200)}`);
+    const text = await create.text();
+    // The node refuses bytes it already holds; putFile's stat() still proves it serves them.
+    if (create.status === 409 && /already been uploaded/i.test(text)) return null;
+    throw new Error(`s5 tus create failed: ${create.status} ${text.slice(0, 200)}`);
   }
   const location = create.headers.get('location');
   if (!location) throw new Error('s5 tus create returned no Location');
