@@ -184,5 +184,6 @@ Re-run it before trusting these on a new node version.
 | Upload response | undocumented | `{"cid":"z…"}` |
 | Download by CID | undocumented | `GET /<cid>`, needs the token |
 | Unpin | abstract `unpinHash` | no route at all |
+| tus upload of a blob the node holds | undocumented | `409 … has already been uploaded`; `putFile` treats it as success once the CID is retrievable |
 
 The hash itself and the little-endian size bytes do match the spec.

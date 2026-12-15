@@ -130,9 +130,9 @@ To check which layer is actually answering:
 
 ```bash
 curl -s -o /dev/null -D- http://127.0.0.1:8080/cdn/images/<id>.<ext>   # the app
-curl -sk -o /dev/null -D- --resolve storage.serey.io:443:127.0.0.1 \
-  https://storage.serey.io/cdn/images/<id>.<ext>                      # the proxy
-curl -sI https://storage.serey.io/cdn/images/<id>.<ext>               # the edge
+curl -sk -o /dev/null -D- --resolve storage.example.com:443:127.0.0.1 \
+  https://storage.example.com/cdn/images/<id>.<ext>                   # the proxy
+curl -sI https://storage.example.com/cdn/images/<id>.<ext>            # the edge
 ```
 
 The app 404ing while either layer above it returns 200 is the signature of this
