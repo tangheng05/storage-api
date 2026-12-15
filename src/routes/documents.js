@@ -16,7 +16,7 @@ const { NO_MTIME } = require('../utils/static_headers');
 const forever = require('../services/forever');
 const arweave = require('../services/arweave');
 
-// Text bodies a takedown has to be able to erase. Routed to s3d and never S5
+// Text bodies a takedown has to be able to erase. Routed to Sia and never S5
 // (mirror.backendFor), and never served without the master key.
 
 const router = express.Router();
@@ -108,7 +108,7 @@ router.post('/', requireUploadKey, rawBody, async (req, res, next) => {
   }
 });
 
-// Local copy, restored from s3d and checked against the commitment if disk
+// Local copy, restored from Sia and checked against the commitment if disk
 // lost it. Shared by the read and the Forever copy.
 const localDocument = async (req) => {
   const filePath = pathFor(req.docId);

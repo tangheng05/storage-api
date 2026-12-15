@@ -9,7 +9,7 @@ const config = require('../config');
 const logger = require('./logger');
 
 // S5 object store, public media only. Publishing cannot be undone; premium
-// media goes to s3d (sia.js) instead, which has a private prefix and delete.
+// media goes to Sia (sia/) instead, which keeps it private and can delete it.
 
 // Values come from a live s5-dart v0.14.1 node, NOT docs.sfive.net, which
 // documents BLAKE3 as 0x1e and a blob CID as 0x5b 0x82 0x1e + hash + size in

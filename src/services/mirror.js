@@ -11,7 +11,7 @@ const logger = require('./logger');
 const { exists } = require('../utils/fs');
 
 // Backend routing by visibility: public -> S5 (content addressed, impossible
-// to retract), premium -> s3d (private/ prefix, real delete). A CID is the
+// to retract), premium -> Sia (private, real delete). A CID is the
 // permission, so content-addressed media can never be paywalled -- media.js
 // refuses to make a public file premium, and processor.js scans S5 stricter.
 

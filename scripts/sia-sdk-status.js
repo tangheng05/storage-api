@@ -24,6 +24,13 @@ function formatBytes(value) {
   return `${(bytes / MiB).toFixed(2)} MiB`;
 }
 
+function formatField(key, value) {
+  if (/bytes|data|storage|size/i.test(key)) return formatBytes(value);
+  if (value instanceof Date) return value.toISOString();
+  if (value && typeof value === 'object') return value.name || JSON.stringify(value);
+  return value;
+}
+
 function formatAge(ms) {
   const hours = ms / 3600000;
   return hours >= 1 ? `${hours.toFixed(1)}h` : `${Math.round(ms / 60000)}m`;
@@ -52,7 +59,7 @@ async function main() {
   const acct = await sdk.account();
   console.log('account');
   Object.entries(acct).forEach(([key, value]) => {
-    console.log(`  ${key}: ${/bytes|data|storage/i.test(key) ? formatBytes(value) : value}`);
+    console.log(`  ${key}: ${formatField(key, value)}`);
   });
 
   const entries = await packer.collect();

@@ -100,7 +100,7 @@ async function locate({ kind, file, allowPrivate = false, owner = null }) {
 
   if (cid) return { ok: true, id, kind, file, cid, localPath: null, job, contentType };
 
-  // Awaiting /promote, or s3d/local-only.
+  // Awaiting /promote, or Sia/local-only.
   const localPath = localPathOf(job, kind, file);
   if (!localPath) return { ok: false, status: 404 };
   if (!(await exists(localPath))) {

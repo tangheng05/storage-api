@@ -143,7 +143,7 @@ function makeRouter(kind, { statusOnly = false } = {}) {
       ]);
 
       // Returned, not swallowed: caller needs to know whether it's really
-      // deleted (s3d), merely unpinned (S5), or still on Arweave for good
+      // deleted (Sia), merely unpinned (S5), or still on Arweave for good
       // before telling a user it's gone.
       const storage = await mirror.purge(job);
 
