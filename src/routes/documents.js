@@ -113,7 +113,12 @@ router.post('/', requireUploadKey, rawBody, async (req, res, next) => {
 const localDocument = async (req) => {
   const filePath = pathFor(req.docId);
   if (await exists(filePath)) return filePath;
-  return (await restore.restore(req.docJob, 'main', filePath)) ? filePath : null;
+  try {
+    return (await restore.restore(req.docJob, 'main', filePath)) ? filePath : null;
+  } catch (err) {
+    // The backend failed us, not the caller.
+    throw Object.assign(err, { status: err.status || 502 });
+  }
 };
 
 router.get('/:id', requireUploadKey, normalizeId, loadDoc, async (req, res, next) => {

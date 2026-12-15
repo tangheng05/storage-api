@@ -74,6 +74,8 @@ async function locate({ kind, file, allowPrivate = false, owner = null }) {
   const match = FILE_RE.exec(file || '');
   if (!match) return { ok: false, status: 400 };
   const id = match[1];
+  // A thumbnail only ever exists as <id>.jpg.
+  if (kind === 'thumbnails' && file !== `${id}.jpg`) return { ok: false, status: 404 };
 
   let job;
   try {
@@ -104,7 +106,6 @@ async function locate({ kind, file, allowPrivate = false, owner = null }) {
   const localPath = localPathOf(job, kind, file);
   if (!localPath) return { ok: false, status: 404 };
   if (!(await exists(localPath))) {
-    if (kind === 'thumbnails' && file !== `${id}.jpg`) return { ok: false, status: 404 };
     const slot = kind === 'thumbnails' ? 'thumb' : 'main';
     if (!(await restore.restoreIfPublished(job, slot, localPath))) return { ok: false, status: 404 };
   }

@@ -1,6 +1,7 @@
 const fs = require('fs');
 const fsp = require('fs/promises');
 const path = require('path');
+const { pipeline } = require('stream/promises');
 
 const config = require('../../config');
 const logger = require('../logger')
@@ -113,11 +114,7 @@ async function getToFile({ ref, filePath }) {
   // file where a valid one is expected.
   const tmpPath = path.join(path.dirname(filePath), `.${path.basename(filePath)}.${process.pid}-${Date.now()}.restore`);
   try {
-    await new Promise((resolve, reject) => {
-      const w = fs.createWriteStream(tmpPath);
-      out.Body.pipe(w).on('finish', resolve).on('error', reject);
-      out.Body.on('error', reject);
-    });
+    await pipeline(out.Body, fs.createWriteStream(tmpPath));
     await fsp.rename(tmpPath, filePath);
   } finally {
     await fsp.rm(tmpPath, { force: true });
