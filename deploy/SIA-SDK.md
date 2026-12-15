@@ -196,7 +196,8 @@ as a routine.
 
 Set `SIA_DRIVER=s3d` and restart. SDK jobs stay readable, restorable and
 deletable for as long as `SIA_SDK_APP_KEY` is set, because the driver follows
-each job's `storage_backend`.
+each job's `storage_backend`. Files still `packing` keep going to the SDK on the
+next flush; without the key they stay queued until it is restored.
 
 **Switching never migrates existing objects**, in either direction. Objects are
 scoped to an app key, and s3d uses its own app id, so neither can read the

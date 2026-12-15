@@ -4,7 +4,7 @@
 | size. A backup nobody has checked is a rumour.
 |
 |   node scripts/storage-verify.js            # report only
-|   node scripts/storage-verify.js --fix      # re-upload s3d objects missing or wrong; S5 ones are only reported
+|   node scripts/storage-verify.js --fix      # re-upload Sia objects (s3d or SDK) missing or wrong; S5 ones are only reported
 |
 | Exits 1 when drift is found, so it can be run from cron and alert on failure.
 */
