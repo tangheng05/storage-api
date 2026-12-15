@@ -135,7 +135,7 @@ real data against a 50 GB plan.
 So files are not uploaded straight away. Their slot is marked `packing` and the
 packer collects them. An object can span slabs, so a batch of N bytes uses
 ceil(N / 40 MiB) slabs, whatever the file sizes. A flush is due when the batch
-fills its last slab at least 90%, or when the oldest file has waited
+fills those slabs at least 90%, or when the oldest file has waited
 `SIA_SDK_PACK_MAX_AGE_HOURS`. Padding is therefore under 10%, plus at most one
 partial slab per age flush.
 
@@ -146,7 +146,7 @@ partial slab per age flush.
 | `SIA_SDK_DIRECT_MIN_BYTES` | 0 (off) | files at least this big skip the queue and upload alone, paying for their own last slab |
 
 Only the server flushes automatically: on boot, on the hourly tick, and as soon
-as an upload brings the queue to a nearly full last slab. A flush runs only
+as an upload fills the queued slabs 90%. A flush runs only
 when one of the two conditions is met. Scripts that publish
 (`storage-backfill.js`, `storage-verify.js --fix`) never flush; their files wait
 for the server. All waiting files go up as one packed upload; each object is
@@ -210,7 +210,7 @@ for that yet.
 | `sia_sdk_not_registered` | the indexer does not know this app key for this app id | wrong `SIA_SDK_APP_KEY`, or `SIA_SDK_APP_ID` changed. Re-run connect with the original phrase. |
 | `sia_not_configured` | a driver call ran without `SIA_ENABLED`, `SIA_SDK_APP_KEY`, `SIA_SDK_INDEXER_URL` or a valid 32-byte `SIA_SDK_APP_ID` (64 hex chars) | fix `.env`. With `SIA_DRIVER=sdk` and these unset, uploads silently stay on local disk. |
 | error loading the native addon at first use | musl/Alpine, unsupported platform, or optional deps skipped | reinstall with optional deps on glibc Linux or macOS |
-| slots stay `packing` | last slab under 90% full and not yet `SIA_SDK_PACK_MAX_AGE_HOURS` old, or the server has not run its hourly tick | `sia-sdk-status.js` shows waiting bytes and "flush due"; `failed` slots carry `mirror_error`; `--flush` to force (`busy` means another flush holds the lock) |
+| slots stay `packing` | slabs under 90% full and not yet `SIA_SDK_PACK_MAX_AGE_HOURS` old, or the server has not run its hourly tick | `sia-sdk-status.js` shows waiting bytes and "flush due"; `failed` slots carry `mirror_error`; `--flush` to force (`busy` means another flush holds the lock) |
 | slot `orphaned`, "local file missing" | the local file was removed while waiting | restore the file and `retry`, or accept the loss |
 | `head` reports a job missing | the indexer returns 404 for the object; the driver maps this to "absent" so verify and restore can react | run `storage-verify.js`; restore from local copy if one exists |
 | `--orphans` lists objects | a crash between pin and the job update, or a job deleted mid-upload | confirm by `name`, then remove the object by id |

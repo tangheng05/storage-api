@@ -9,13 +9,13 @@ const mirror = require('../mirror');
 const sia = require('./index');
 const sdk = require('./sdk');
 
-// SDK uploads wait here until together they fill their last slab (or get old
+// SDK uploads wait here until together they fill their slabs (or get old
 // enough that waiting costs more than the padding), then go up as one packed
 // upload. Objects span slabs, so only the batch total matters.
 
 const BACKEND = 'sia_sdk';
 
-// Padding in the last slab stays under 10%.
+// Flushed batches waste under 10% of the slabs they are charged for.
 const FILL = 0.9;
 
 const PRUNE_MIN_AGE_MS = 24 * 60 * 60 * 1000;
@@ -61,8 +61,8 @@ async function collect() {
 const totalBytes = (entries) => entries.reduce((sum, e) => sum + (e.bytes || 0), 0);
 
 function slabsFull(total) {
-  const tail = total % config.SIA_SDK_SLAB_BYTES;
-  return total > 0 && (tail === 0 || tail >= config.SIA_SDK_SLAB_BYTES * FILL);
+  const charged = Math.ceil(total / config.SIA_SDK_SLAB_BYTES) * config.SIA_SDK_SLAB_BYTES;
+  return total > 0 && total >= charged * FILL;
 }
 
 function due(entries) {
@@ -254,7 +254,7 @@ function schedule({ prune = false } = {}) {
   }, queue.PUBLISH_LANE);
 }
 
-// Called per queued file: a flush is only worth queueing once the last slab is nearly full.
+// Called per queued file: a flush is only worth queueing once the slabs are nearly full.
 // Age-based flushes are left to the hourly tick, so no upload scans every job.
 function note(bytes) {
   if (!started) return;

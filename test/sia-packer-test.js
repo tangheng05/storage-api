@@ -147,17 +147,17 @@ async function main() {
   check('a file over a slab is packed too', big.patch.mirror_state === 'packing' && fake.direct === 0);
 
   const fresh = (bytes) => ({ bytes, since: new Date().toISOString() });
-  check('due once the last slab is at least 90% full',
+  check('due once padding is under 10% of the slabs charged',
     packer.due([fresh(1000)]) && packer.due([fresh(1024)]) && packer.due([fresh(2048)]));
-  check('not due while the last slab is mostly empty', !packer.due([fresh(900)]) && !packer.due([fresh(1100)]));
+  check('not due while padding is 10% or more', !packer.due([fresh(900)]) && !packer.due([fresh(1100)]));
 
   let result = await packer.flush();
-  check('last slab mostly empty and young: no flush', result.state === 'waiting' && fake.packs.length === 0);
+  check('too much padding and young: no flush', result.state === 'waiting' && fake.packs.length === 0);
 
   const b = await makeDoc(350);
   const c = await makeDoc(350);
   result = await packer.flush();
-  check('last slab nearly full: one packed upload with every file', result.published === 4
+  check('slabs nearly full: one packed upload with every file', result.published === 4
     && fake.packs.length === 1 && fake.packs[0] === 4);
   const jobsAfter = await Promise.all([small, big, b, c].map((d) => slot(d.id)));
   const ids = jobsAfter.map((j) => j.sia_key);
@@ -286,7 +286,7 @@ async function main() {
   check('a small upload queues nothing', pushed.length === 1);
   packer.note(824);
   packer.note(50);
-  check('note queues one flush once the last slab is 90% full', pushed.length === 2);
+  check('note queues one flush once the slabs are 90% full', pushed.length === 2);
   await pushed[1][0]();
   packer.note(10);
   check('a flush resyncs the running total with what is really waiting', pushed.length === 2);
