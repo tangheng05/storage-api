@@ -88,7 +88,9 @@ Suggested rollout, so a problem shows up on the least valuable data first:
 3. Delete the document and confirm `sia_sdk:deleted` in the purge result.
 4. Run `scripts/storage-verify.js`. Old s3d jobs should still verify.
 5. After a day, run `scripts/sia-sdk-status.js` and confirm the packer flushed.
-6. Then set `SIA_MIRROR_TYPES=image` (or more types).
+6. Then set `SIA_MIRROR_TYPES=image` (or more types). That covers new uploads
+   only. Back up existing ones with `node scripts/storage-backfill.js --backend sia_sdk`
+   (`--dry-run` first). Without `--backend`, it also pushes public media to S5 for good.
 
 ## Product files
 

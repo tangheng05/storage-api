@@ -7,6 +7,7 @@
 |
 |   node scripts/storage-backfill.js --dry-run
 |   node scripts/storage-backfill.js --type video --limit 50
+|   node scripts/storage-backfill.js --backend sia_sdk   # only jobs headed there
 |
 | Slots left 'deferred' by S5_PROMOTE_ON_PUBLISH are skipped: they are waiting
 | for /promote, and pushing them here would put every abandoned draft on S5
@@ -28,6 +29,7 @@ const flag = (name, fallback) => {
 };
 const INCLUDE_DEFERRED = args.includes('--include-deferred');
 const ONLY_TYPE = flag('--type', null);
+const ONLY_BACKEND = flag('--backend', null);
 const LIMIT = parseInt(flag('--limit', '0'), 10) || Infinity;
 
 async function main() {
@@ -46,10 +48,13 @@ async function main() {
     .filter((job) => job.mirror_state !== 'packing')
     .filter((job) => !ONLY_TYPE || job.media_type === ONLY_TYPE)
     // A type that is still unlisted is a deliberate exclusion, not a gap.
-    .filter((job) => mirror.backendFor({
-      mediaType: job.media_type,
-      visibility: job.visibility || 'public',
-    }))
+    .filter((job) => {
+      const backend = mirror.backendFor({
+        mediaType: job.media_type,
+        visibility: job.visibility || 'public',
+      });
+      return backend && (!ONLY_BACKEND || backend === ONLY_BACKEND);
+    })
     .slice(0, LIMIT === Infinity ? undefined : LIMIT);
 
   console.log(`${candidates.length} job(s) to backfill${DRY ? ' (dry run)' : ''}`);
@@ -114,7 +119,8 @@ async function main() {
       }
 
       console.log(`  ${job.id}  ${state} -> ${backend}`);
-      if (state === 'published') done += 1;
+      // 'packing' is queued: the server's packer uploads it with the next shared slab.
+      if (state === 'published' || state === 'packing') done += 1;
       else skipped += 1;
     } catch (err) {
       console.log(`  ${job.id}  FAILED: ${err.message}`);
