@@ -127,9 +127,10 @@ async function publish({
       };
     }
 
-    // A slab costs the same however little is in it, so small files wait to share one.
+    // A slab costs the same however little is in it, so files wait to share one.
     const { size } = backend === 'sia_sdk' ? await fsp.stat(filePath) : { size: 0 };
-    if (backend === 'sia_sdk' && size < config.SIA_SDK_PACK_MIN_BYTES) {
+    const direct = config.SIA_SDK_DIRECT_MIN_BYTES > 0 && size >= config.SIA_SDK_DIRECT_MIN_BYTES;
+    if (backend === 'sia_sdk' && !direct) {
       // eslint-disable-next-line global-require
       require('./sia/packer').note(size);
       return {

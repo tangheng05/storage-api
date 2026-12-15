@@ -9,10 +9,14 @@ const mirror = require('../mirror');
 const sia = require('./index');
 const sdk = require('./sdk');
 
-// Small SDK uploads wait here until they fill a slab (or get old enough that
-// waiting costs more than the padding), then go up as one packed upload.
+// SDK uploads wait here until together they fill their last slab (or get old
+// enough that waiting costs more than the padding), then go up as one packed
+// upload. Objects span slabs, so only the batch total matters.
 
 const BACKEND = 'sia_sdk';
+
+// Padding in the last slab stays under 10%.
+const FILL = 0.9;
 
 const PRUNE_MIN_AGE_MS = 24 * 60 * 60 * 1000;
 
@@ -54,9 +58,15 @@ async function collect() {
   return entries;
 }
 
+const totalBytes = (entries) => entries.reduce((sum, e) => sum + (e.bytes || 0), 0);
+
+function slabsFull(total) {
+  const tail = total % config.SIA_SDK_SLAB_BYTES;
+  return total > 0 && (tail === 0 || tail >= config.SIA_SDK_SLAB_BYTES * FILL);
+}
+
 function due(entries) {
-  const total = entries.reduce((sum, e) => sum + (e.bytes || 0), 0);
-  if (total >= config.SIA_SDK_PACK_MIN_BYTES) return true;
+  if (slabsFull(totalBytes(entries))) return true;
   const oldest = Math.min(...entries.map((e) => Date.parse(e.since) || Date.now()));
   return Date.now() - oldest >= config.SIA_SDK_PACK_MAX_AGE_HOURS * 60 * 60 * 1000;
 }
@@ -145,10 +155,13 @@ async function pruneSlabs() {
 }
 
 async function pack(outcome, force) {
-  queuedBytes = 0;
   const entries = await collect();
+  queuedBytes = 0;
   if (!entries.length) return outcome;
-  if (!force && !due(entries)) return { ...outcome, state: 'waiting' };
+  if (!force && !due(entries)) {
+    queuedBytes = totalBytes(entries);
+    return { ...outcome, state: 'waiting' };
+  }
 
   const present = [];
   for (const entry of entries) {
@@ -241,12 +254,12 @@ function schedule({ prune = false } = {}) {
   }, queue.PUBLISH_LANE);
 }
 
-// Called per queued file: a flush is only worth queueing once a slab's worth is waiting.
+// Called per queued file: a flush is only worth queueing once the last slab is nearly full.
 // Age-based flushes are left to the hourly tick, so no upload scans every job.
 function note(bytes) {
   if (!started) return;
   queuedBytes += bytes;
-  if (queuedBytes >= config.SIA_SDK_PACK_MIN_BYTES) schedule();
+  if (slabsFull(queuedBytes)) schedule();
 }
 
 // Flush what is due, then release the space of deleted objects, all on the publish lane.

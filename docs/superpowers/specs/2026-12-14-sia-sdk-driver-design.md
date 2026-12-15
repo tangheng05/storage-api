@@ -84,15 +84,15 @@ as JSON so objects on Sia can be matched back to jobs.
 Documents go through packing too: new documents and small files have only the
 local copy until the packer flushes, as with s3d's daily flush.
 
-Files of at least `SIA_SDK_PACK_MIN_BYTES` (default 40 MiB, one slab) upload
-directly. Smaller files get state `packing` and wait. The packer uploads them
-together when the waiting bytes reach the threshold, or the oldest has waited
+Every SDK upload gets state `packing` and waits, unless
+`SIA_SDK_DIRECT_MIN_BYTES` is set and the file is at least that big. Objects
+span slabs, so the packer uploads the batch together once it fills its last
+slab (`SIA_SDK_SLAB_BYTES`, 40 MiB) at least 90%, or the oldest has waited
 `SIA_SDK_PACK_MAX_AGE_HOURS` (default 24). It runs on the single-concurrency
 publish lane and takes an exclusive lock file (`.sia-pack.lock` beside
 `JOBS_DIR`), so the server and the status script cannot flush at once. Only the
 server schedules flushes (`packer.start()`): on boot, hourly, and when
-`packer.note(bytes)` has seen `SIA_SDK_PACK_MIN_BYTES` queued since the last
-flush. The hourly tick queues a flush that, still holding the lock, calls
+`packer.note(bytes)` sees the queued total reach a nearly full last slab. The hourly tick queues a flush that, still holding the lock, calls
 `pruneSlabs(before)` with `before` 24 hours ago, which reclaims the space of
 deleted objects without touching in-flight or very recent uploads. A lock is
 taken over if it holds our own pid or is over 6 hours old.

@@ -243,7 +243,7 @@ async function main() {
     && (await jobs.get(off.id)).mirror_state === 'skipped');
 
   config.SIA_MIRROR_TYPES = ['image', 'file'];
-  config.SIA_SDK_PACK_MIN_BYTES = 1;
+  config.SIA_SDK_DIRECT_MIN_BYTES = 1;
   const on = await upload({ kind: 'files', filename: 'Secret Name.pdf', filetype: 'application/pdf' }, pdf);
   await untilReady(on.id);
   const onJob = await jobs.get(on.id);

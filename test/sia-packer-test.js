@@ -17,7 +17,7 @@ process.env.UPLOAD_API_KEY = process.env.UPLOAD_API_KEY || 'sia-test';
 process.env.SIA_ENABLED = 'true';
 process.env.SIA_DRIVER = 'sdk';
 process.env.SIA_SDK_APP_KEY = crypto.randomBytes(32).toString('hex');
-process.env.SIA_SDK_PACK_MIN_BYTES = '1024';
+process.env.SIA_SDK_SLAB_BYTES = '1024';
 process.env.SIA_SDK_PACK_MAX_AGE_HOURS = '24';
 process.env.JOBS_DIR = path.join(dir, 'jobs');
 process.env.DOCUMENTS_DIR = path.join(dir, 'documents');
@@ -144,23 +144,27 @@ async function main() {
   check('nothing is uploaded for a small file', fake.direct === 0 && fake.objects.size === 0);
 
   const big = await makeDoc(2000);
-  check('a file over the threshold uploads directly', big.patch.mirror_state === 'published'
-    && fake.objects.has(big.patch.sia_key) && fake.direct === 1);
+  check('a file over a slab is packed too', big.patch.mirror_state === 'packing' && fake.direct === 0);
+
+  const fresh = (bytes) => ({ bytes, since: new Date().toISOString() });
+  check('due once the last slab is at least 90% full',
+    packer.due([fresh(1000)]) && packer.due([fresh(1024)]) && packer.due([fresh(2048)]));
+  check('not due while the last slab is mostly empty', !packer.due([fresh(900)]) && !packer.due([fresh(1100)]));
 
   let result = await packer.flush();
-  check('under the threshold and young: no flush', result.state === 'waiting' && fake.packs.length === 0);
+  check('last slab mostly empty and young: no flush', result.state === 'waiting' && fake.packs.length === 0);
 
-  const b = await makeDoc(400);
-  const c = await makeDoc(400);
+  const b = await makeDoc(350);
+  const c = await makeDoc(350);
   result = await packer.flush();
-  check('threshold reached: one packed upload with every file', result.published === 3
-    && fake.packs.length === 1 && fake.packs[0] === 3);
-  const jobsAfter = await Promise.all([small, b, c].map((d) => slot(d.id)));
+  check('last slab nearly full: one packed upload with every file', result.published === 4
+    && fake.packs.length === 1 && fake.packs[0] === 4);
+  const jobsAfter = await Promise.all([small, big, b, c].map((d) => slot(d.id)));
   const ids = jobsAfter.map((j) => j.sia_key);
   check('all slots published with distinct ids', jobsAfter.every((j) => j.mirror_state === 'published'
-    && j.mirror_error === null && j.packing_since === null) && new Set(ids).size === 3
+    && j.mirror_error === null && j.packing_since === null) && new Set(ids).size === 4
     && ids.every((id) => fake.objects.has(id)));
-  check('each id holds its own file and name', [small, b, c].every((d, i) => {
+  check('each id holds its own file and name', [small, big, b, c].every((d, i) => {
     const entry = fake.objects.get(ids[i]);
     return entry.bytes.equals(fs.readFileSync(d.filePath))
       && entry.metadata.name === `private/documents/${d.file}` && entry.metadata.size === entry.bytes.length;
@@ -277,14 +281,15 @@ async function main() {
   check('start queues the boot flush on the publish lane', pushed.length === 1
     && pushed[0][1] === queue.PUBLISH_LANE);
   await pushed[0][0]();
+  await packer.flush({ force: true });
   await makeDoc(100);
-  check('a small upload under the threshold queues nothing', pushed.length === 1);
-  packer.note(2000);
-  packer.note(2000);
-  check('note queues one flush once the threshold is passed', pushed.length === 2);
+  check('a small upload queues nothing', pushed.length === 1);
+  packer.note(824);
+  packer.note(50);
+  check('note queues one flush once the last slab is 90% full', pushed.length === 2);
   await pushed[1][0]();
   packer.note(10);
-  check('flush resets the running total', pushed.length === 2);
+  check('a flush resyncs the running total with what is really waiting', pushed.length === 2);
   packer.schedule();
   check('schedule queues again once the flush has run', pushed.length === 3);
 

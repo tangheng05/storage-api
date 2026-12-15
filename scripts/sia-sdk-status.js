@@ -8,6 +8,7 @@
 |
 | Exits 1 when a flush fails or orphans are found, so cron can alert on it.
 */
+const config = require('../src/config');
 const jobs = require('../src/services/jobs');
 const mirror = require('../src/services/mirror');
 const sdk = require('../src/services/sia/sdk');
@@ -66,6 +67,9 @@ async function main() {
   const bytes = entries.reduce((sum, e) => sum + (e.bytes || 0), 0);
   console.log(`\npacking: ${entries.length} file(s), ${formatBytes(bytes)} waiting`);
   if (entries.length) {
+    const slabs = Math.max(1, Math.ceil(bytes / config.SIA_SDK_SLAB_BYTES));
+    const fill = bytes / (slabs * config.SIA_SDK_SLAB_BYTES);
+    console.log(`  would use: ${slabs} slab(s), ${Math.round(fill * 100)}% full`);
     const oldest = Math.min(...entries.map((e) => Date.parse(e.since) || Date.now()));
     console.log(`  oldest: ${formatAge(Date.now() - oldest)}`);
     console.log(`  flush due: ${packer.due(entries) ? 'yes' : 'no'}`);

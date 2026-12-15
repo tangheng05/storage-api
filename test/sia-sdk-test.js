@@ -27,8 +27,8 @@ process.env.SIA_S3_BUCKET = 'serey';
 process.env.SIA_S3_ACCESS_KEY = 'ak';
 process.env.SIA_S3_SECRET_KEY = 'sk';
 process.env.S5_ENABLED = 'false';
-// Every test file is bigger than this, so it uploads directly instead of waiting to be packed.
-process.env.SIA_SDK_PACK_MIN_BYTES = '1';
+// Every test file is at least this big, so it uploads directly instead of waiting to be packed.
+process.env.SIA_SDK_DIRECT_MIN_BYTES = '1';
 
 const sha256 = (b) => crypto.createHash('sha256').update(b).digest('hex');
 let passed = 0;

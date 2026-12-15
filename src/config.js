@@ -124,7 +124,10 @@ module.exports = {
   SIA_SDK_APP_DESCRIPTION: process.env.SIA_SDK_APP_DESCRIPTION || 'Media and document storage for Serey',
   // The indexer rejects a connection without one.
   SIA_SDK_SERVICE_URL: process.env.SIA_SDK_SERVICE_URL || PUBLIC_BASE_URL,
-  SIA_SDK_PACK_MIN_BYTES: num(process.env.SIA_SDK_PACK_MIN_BYTES, 40 * 1024 * 1024),
+  // Data per slab, the unit quota is charged in. The packer fills these before uploading.
+  SIA_SDK_SLAB_BYTES: num(process.env.SIA_SDK_SLAB_BYTES, 40 * 1024 * 1024),
+  // Files this big skip the queue and pay for their own last slab. 0 packs everything.
+  SIA_SDK_DIRECT_MIN_BYTES: num(process.env.SIA_SDK_DIRECT_MIN_BYTES, 0),
   SIA_SDK_PACK_MAX_AGE_HOURS: num(process.env.SIA_SDK_PACK_MAX_AGE_HOURS, 24),
 
   // Public media only: a CID *is* the permission, so an S5 publish cannot be undone.
